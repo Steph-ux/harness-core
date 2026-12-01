@@ -16,7 +16,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -376,7 +376,209 @@ function forceKillProcessGroup(proc) {
   }
 }
 
+function runOnDisplay(display, command, args, timeout = 8000) {
+  return spawnSync(command, args, {
+    encoding: "utf8",
+    timeout,
+    env: { ...process.env, DISPLAY: display },
+  });
+}
+
+async function startPrivateXvfb() {
+  if ((process.env.HARNESS_CAPTURE_XVFB ?? "auto").trim() === "off") return null;
+  const bin = findExecutable(["/usr/bin/Xvfb"], ["Xvfb"]);
+  if (!bin) return null;
+  for (let n = 40; n < 80; n++) {
+    const display = `:${n}`;
+    const proc = spawn(
+      bin,
+      [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+      { stdio: "ignore", detached: process.platform !== "win32" },
+    );
+    const alive = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(proc.exitCode == null), 250);
+      proc.once("exit", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+    if (alive) return { display, proc };
+  }
+  return null;
+}
+
+function capturePrivateWindow(display, dest) {
+  const classes = ["chromium", "google-chrome", "chrome"];
+  let id = "";
+  for (const cls of classes) {
+    const out = runOnDisplay(display, "xdotool", [
+      "search",
+      "--onlyvisible",
+      "--class",
+      cls,
+    ]);
+    id =
+      String(out.stdout ?? "")
+        .split("\n")
+        .map((line) => line.trim())
+        .find(Boolean) || "";
+    if (id) break;
+  }
+  if (!id) return false;
+  const shot = runOnDisplay(display, "import", ["-window", id, dest], 15000);
+  return (
+    shot.status === 0 &&
+    fs.existsSync(dest) &&
+    fs.statSync(dest).size > 32
+  );
+}
+
 async function captureIsolated(opts) {
+  const owned = await startPrivateXvfb();
+  if (owned) {
+    try {
+      return await captureOnPrivateDisplay(opts, owned.display);
+    } finally {
+      try {
+        owned.proc.kill("SIGTERM");
+      } catch {
+        /* already gone */
+      }
+      killProcessGroup(owned.proc);
+      const waitEnd = Date.now() + 400;
+      while (owned.proc.exitCode == null && Date.now() < waitEnd) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      if (owned.proc.exitCode == null) forceKillProcessGroup(owned.proc);
+    }
+  }
+  return captureIsolatedFallback(opts);
+}
+
+async function captureOnPrivateDisplay(opts, display) {
+  const browserBin = findExecutable(
+    [
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/google-chrome",
+      "/opt/google/chrome/chrome",
+    ],
+    ["chromium", "chromium-browser", "google-chrome"],
+  );
+  if (!browserBin)
+    throw new Error("No Chromium or Google Chrome executable found");
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-browser-"));
+  const browserArgs = [
+    `--user-data-dir=${userDataDir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-default-apps",
+    "--disable-background-networking",
+    "--disable-sync",
+    "--metrics-recording-only",
+    "--test-type",
+    "--remote-debugging-port=0",
+    "--window-size=1280,800",
+    opts.launchUrl,
+  ];
+  const proc = spawn(browserBin, browserArgs, {
+    detached: process.platform !== "win32",
+    stdio: ["ignore", "ignore", "pipe"],
+    env: { ...process.env, DISPLAY: display },
+  });
+  let stderr = "";
+  proc.stderr?.on("data", (chunk) => {
+    if (stderr.length < 4096) stderr += chunk.toString("utf8");
+  });
+  let exited = false;
+  let exitCode = null;
+  proc.once("exit", (code) => {
+    exited = true;
+    exitCode = code;
+  });
+  try {
+    const deadline = Date.now() + opts.timeoutMs;
+    const activePortFile = path.join(userDataDir, "DevToolsActivePort");
+    let cdpPort = 0;
+    while (Date.now() < deadline) {
+      if (exited)
+        throw new Error(
+          `Isolated browser exited early (${exitCode}): ${stderr.slice(0, 300)}`,
+        );
+      if (fs.existsSync(activePortFile)) {
+        const lines = fs
+          .readFileSync(activePortFile, "utf8")
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        if (lines.length >= 1 && /^\d+$/.test(lines[0])) {
+          cdpPort = validatePort(lines[0]);
+          break;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    if (!cdpPort)
+      throw new Error(
+        `Timed out waiting for isolated browser DevTools port: ${stderr.slice(0, 300)}`,
+      );
+    let target;
+    while (Date.now() < deadline) {
+      try {
+        const targets = await fetchJson(`http://127.0.0.1:${cdpPort}/json`, 2000);
+        if (Array.isArray(targets)) {
+          const pages = targets.filter((t) => t && t.type === "page");
+          target =
+            pages.find(
+              (p) =>
+                p.url &&
+                (p.url === opts.launchUrl ||
+                  (!p.url.startsWith("chrome://") && p.url !== "about:blank")),
+            ) || pages[0];
+          if (target?.webSocketDebuggerUrl) break;
+        }
+      } catch {
+        /* the page is not up yet */
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!target?.webSocketDebuggerUrl)
+      throw new Error("Isolated browser opened no debuggable page target");
+    const remaining = Math.max(2000, deadline - Date.now());
+    await cdpScreenshot(target.webSocketDebuggerUrl, Math.min(remaining, 8000), true);
+    const windowShot = capturePrivateWindow(display, opts.dest);
+    if (!windowShot) {
+      const data = await cdpScreenshot(
+        target.webSocketDebuggerUrl,
+        Math.max(2000, deadline - Date.now()),
+        false,
+      );
+      writePng(opts.dest, data);
+    }
+    return {
+      url: target.url,
+      title: target.title,
+      bytes: fs.statSync(opts.dest).size,
+      isolated: true,
+      privateDisplay: true,
+      windowCapture: windowShot,
+    };
+  } finally {
+    killProcessGroup(proc);
+    const waitEnd = Date.now() + 500;
+    while (!exited && Date.now() < waitEnd) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    if (!exited) forceKillProcessGroup(proc);
+    try {
+      fs.rmSync(userDataDir, { recursive: true, force: true });
+    } catch {
+      /* the profile is temporary */
+    }
+  }
+}
+
+async function captureIsolatedFallback(opts) {
   const browserBin = findExecutable(
     [
       "/usr/bin/chromium",

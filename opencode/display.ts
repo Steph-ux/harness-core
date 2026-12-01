@@ -95,10 +95,10 @@ export function runCommand(
 /**
  * Render a recorded trace the way a report can print it.
  *
- * Runs inside an isolated Xvfb terminal when available (or on the operator's
- * display if Xvfb is disabled), then captures and closes the window. Without a
- * display/Xvfb, or when the terminal is switched off, a printed rendering is
- * produced instead. Neither path runs the command again.
+ * Runs inside an isolated Xvfb terminal when available, then captures and
+ * closes that private window. The operator display is never used. Without
+ * Xvfb, or when the terminal is switched off, a printed rendering is produced
+ * instead. Neither path runs the command again.
  */
 export function renderTrace(
   text: string,
@@ -107,14 +107,15 @@ export function renderTrace(
   command: string,
   cwd: string,
 ): "qterminal" | "printed" {
-  const display = process.env.DISPLAY?.trim();
   const mode = (process.env.HARNESS_CAPTURE_TERMINAL ?? "auto").trim();
   const terminal = findExecutable(
     ["/usr/bin/qterminal", "/usr/local/bin/qterminal"],
     ["qterminal"],
   );
   const xvfb = hasXvfb();
-  if (mode !== "off" && terminal && (xvfb || display)) {
+  // Never fall back to the operator display. A missing private display
+  // uses the printed renderer below, which does not raise a window.
+  if (mode !== "off" && terminal && xvfb) {
     const source = path.join(path.dirname(dest), `.trace-${randomUUID()}.txt`);
     fs.writeFileSync(source, `$ ${command}\n\n${text}\n`, { mode: 0o600 });
     try {
@@ -122,7 +123,7 @@ export function renderTrace(
         "sh",
         [
           path.join(coreRoot(), "scripts", "capture_terminal.sh"),
-          display ?? "",
+          "",
           cwd,
           title,
           source,

@@ -42,6 +42,7 @@ database, so a test can hand it a stub and a host can hand it the real store.
 | `context.ts` | Selects operator rules under `operatorBudget` (foundational discipline ahead of target/dated keys) and separates learned knowledge |
 | `skills.ts` | Locked learned-method lifecycle (`SkillUpdater`): 2-session and ≥0.75 confidence activation, deactivation on failure, idle archiving (including `global`), and identifier-free global promotion |
 | `routing.ts` | Deterministic weighted keyword router (`routeFor`, `routingTable`), word-boundary/anti-noise matching, and declared method catalogue (`EXTERNAL_METHODS`, `HOST_METHODS`, `SHIPPED_METHODS`) |
+| `prompt-inject.ts` | Injects a matched method body and active learned methods; refuses an exploit finding that has no linked capture or no `pocs/` script in evidence |
 | `lessons.ts` | End-of-session extraction prompt, proposal parser, evidence-gated application, and guarded `publishToolImprovements` journal updates |
 | `memory-ranking.ts` | Bilingual NFD/FTS5-aligned tokenization, synonym query expansion, fragment deduplication, and TF-IDF-style candidate ranking |
 | `process.ts` | Launches and tracks detached supervised commands (`spawnTraced`), verifies full trace hashes (`verifiedOutcome`), and manages `ProcessRegistry` locks and archiving |

@@ -475,12 +475,43 @@ module.exports = async ({ assert, jiti, skip }) => {
       id: "obs-deep-c", sessionId: "ses_deep_obs", scope: scopeA, tool: "shell",
       input: {}, output: "benign escaped", success: true, timestamp: new Date().toISOString(),
     });
+    await assert.rejects(
+      () =>
+        fixture.tools.get("cyber_finding").execute(
+          {
+            ...xssProposal,
+            evidence: [deepRepro.id, deepCtrl.id],
+            checks: [
+              { observationId: deepRepro.id, contains: "XSS payload", purpose: "reproduction" },
+              { observationId: deepCtrl.id, contains: "benign escaped", purpose: "negative-control" },
+            ],
+          },
+          { sessionID: "ses_deep_obs", agent: "build", messageID: "m", id: "c", signal: new AbortController().signal },
+        ),
+      /capture linked to its evidence/,
+      "an XSS finding without a linked capture is refused",
+    );
+    knowledge.audit(scopeA, "capture", {
+      observationId: deepRepro.id,
+      kind: "browser-capture",
+      isolated: true,
+    });
+    const deepPoc = knowledge.recordObservation({
+      id: "obs-deep-poc",
+      sessionId: "ses_deep_obs",
+      scope: scopeA,
+      tool: "write",
+      input: { path: "pocs/xss.py" },
+      output: "wrote pocs/xss.py",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
     const deepCreated = JSON.parse(
       (
         await fixture.tools.get("cyber_finding").execute(
           {
             ...xssProposal,
-            evidence: [deepRepro.id, deepCtrl.id],
+            evidence: [deepRepro.id, deepCtrl.id, deepPoc.id],
             checks: [
               { observationId: deepRepro.id, contains: "XSS payload", purpose: "reproduction" },
               { observationId: deepCtrl.id, contains: "benign escaped", purpose: "negative-control" },
@@ -514,6 +545,20 @@ module.exports = async ({ assert, jiti, skip }) => {
       id: "obs-sqli-c", sessionId: "ses_method_load", scope: scopeA, tool: "shell",
       input: {}, output: "normal query result", success: true, timestamp: new Date().toISOString(),
     });
+    knowledge.audit(scopeA, "capture", {
+      observationId: sqliRepro.id,
+      kind: "rendered-trace",
+    });
+    const sqliPoc = knowledge.recordObservation({
+      id: "obs-sqli-poc",
+      sessionId: "ses_method_load",
+      scope: scopeA,
+      tool: "shell",
+      input: { command: "python3 pocs/sqli.py" },
+      output: "ran pocs/sqli.py",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
     const sqliCreated = JSON.parse(
       (
         await fixture.tools.get("cyber_finding").execute(
@@ -524,7 +569,7 @@ module.exports = async ({ assert, jiti, skip }) => {
             severity: "high",
             description: "SQL injection confirmed.",
             limitations: "Local test.",
-            evidence: [sqliRepro.id, sqliCtrl.id],
+            evidence: [sqliRepro.id, sqliCtrl.id, sqliPoc.id],
             sources: [gateChunks[0].id],
             checks: [
               { observationId: sqliRepro.id, contains: "SQL syntax", purpose: "reproduction" },
@@ -682,16 +727,15 @@ module.exports = async ({ assert, jiti, skip }) => {
     );
     const mockCdp = await startMockCdpServer(TINY_PNG.toString("base64"));
     try {
-      const cdpCap = JSON.parse(
-        (
-          await fixture.tools.get("cyber_capture").execute(
+      await assert.rejects(
+        () =>
+          fixture.tools.get("cyber_capture").execute(
             { action: "browser", port: mockCdp.port, observationId: exit0Obs.id, label: "cdp" },
             { sessionID: "ses_a1", agent: "build", messageID: "m", id: "c", signal: new AbortController().signal },
-          )
-        ).content,
+          ),
+        /existing browser is refused/,
+        "browser capture refuses attaching to an existing CDP port",
       );
-      assert.equal(cdpCap.width, 1);
-      assert.ok(fs.existsSync(cdpCap.path), "CDP port capture creates valid PNG");
     } finally {
       await mockCdp.close();
     }

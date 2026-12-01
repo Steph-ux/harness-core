@@ -442,6 +442,17 @@ module.exports = async ({ assert, jiti, skip }) => {
     );
     store2.close();
 
+    await assert.rejects(
+      () =>
+        call({
+          action: "shot",
+          window: "Google Chrome",
+          observationId: readObservation,
+        }),
+      /operator display is not a capture subject/,
+      "shot refuses a browser window on the operator display",
+    );
+
     const display = process.env.DISPLAY?.trim();
     if (!display) {
       console.log("  note: no DISPLAY; skipping live window display checks");

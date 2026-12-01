@@ -15,7 +15,6 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { coreRoot } from "./paths";
 import {
@@ -56,6 +55,24 @@ const OPERATOR_MARKER = "Operator rules.";
 
 /** The prefix of the skills that the harness learned from the work. */
 const LEARNED_PREFIX = "harness.learned.";
+
+/** The procedure file for a routed skill, if this host has it. */
+function readSkillBody(id: string): string {
+  if (!/^[a-z0-9][a-z0-9._-]{0,80}$/i.test(id)) return "";
+  const homes = [
+    path.join(coreRoot(), ".opencode", "skills", id, "SKILL.md"),
+    path.join(os.homedir(), ".config", "opencode", "skills", id, "SKILL.md"),
+  ];
+  for (const file of homes) {
+    try {
+      if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
+      return fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+  }
+  return "";
+}
 
 /**
  * How many sessions are read at once.
@@ -198,6 +215,15 @@ export default {
     const { operatorContext } = await import(
       path.join(coreRoot(), "src", "context.ts")
     );
+    const {
+      LEARNED_MARKER,
+      PROCEDURE_MARKER,
+      isBrowserWindowTitle,
+      learnedMethodsBlock,
+      procedureBlock,
+      procedureExcerpt,
+      proofGaps,
+    } = await import(path.join(coreRoot(), "src", "prompt-inject.ts"));
     const {
       applyLessonProposal,
       lessonPrompt,
@@ -1021,6 +1047,54 @@ export default {
           operatorAt >= 0 ? operatorAt + 1 : 1;
         event.system.splice(position, 0, { type: "text", text: capabilities });
 
+        // The matched method, already in the turn. Naming the skill is not
+        // enough: the model does not call it. Recent observations can add one
+        // pivot skill. They do not change what a finding is required to have
+        // loaded; that stays the request and the finding text.
+        try {
+          const procedureSkills = [...routing.skills];
+          const recent = knowledge
+            .observationsForSession(proofSessionID, scope, 8)
+            .map(
+              (row: any) =>
+                `${row.tool} ${String(row.output ?? "").slice(0, 80)}`,
+            )
+            .join("\n")
+            .slice(0, 700);
+          if (recent.trim()) {
+            for (const id of routeFor(recent).skills)
+              if (!procedureSkills.includes(id) && procedureSkills.length < 2)
+                procedureSkills.push(id);
+          }
+          const procedure = procedureBlock(
+            procedureSkills.map((id) => ({
+              id,
+              body: procedureExcerpt(readSkillBody(id), 1800),
+            })),
+            4000,
+          );
+          if (
+            procedure &&
+            !event.system.some(
+              (block: any) =>
+                typeof block?.text === "string" &&
+                block.text.startsWith(PROCEDURE_MARKER),
+            )
+          ) {
+            const routeAtNow = event.system.findIndex(
+              (block: any) =>
+                typeof block?.text === "string" &&
+                block.text.startsWith(ROUTER_MARKER),
+            );
+            event.system.splice(routeAtNow >= 0 ? routeAtNow + 1 : position + 1, 0, {
+              type: "text",
+              text: procedure,
+            });
+          }
+        } catch {
+          /* A missing skill file is not a reason to stop the turn. */
+        }
+
         // The closing gate. It answers "are we done?" from the state, not
         // from the model's story: whatever still stands is named, and a plan
         // is not a result.
@@ -1105,6 +1179,44 @@ export default {
             sessionID: event.sessionID,
             skills: learned,
           });
+        // Exposure is an audit. The next turn only changes if the method is
+        // in the prompt. An empty list adds no block.
+        try {
+          const learnedText = learnedMethodsBlock(
+            activeLearned.slice(0, 3).map((entry) => {
+              let body = "";
+              try {
+                body = skills.load(scope, entry.revision.name).content;
+              } catch {
+                body = "";
+              }
+              return { name: entry.revision.name, body };
+            }),
+            2400,
+          );
+          if (
+            learnedText &&
+            !event.system.some(
+              (block: any) =>
+                typeof block?.text === "string" &&
+                block.text.startsWith(LEARNED_MARKER),
+            )
+          ) {
+            const anchor = event.system.findLastIndex(
+              (block: any) =>
+                typeof block?.text === "string" &&
+                (block.text.startsWith(PROCEDURE_MARKER) ||
+                  block.text.startsWith("Harness capabilities.") ||
+                  block.text.startsWith(ROUTER_MARKER)),
+            );
+            event.system.splice(anchor >= 0 ? anchor + 1 : 1, 0, {
+              type: "text",
+              text: learnedText,
+            });
+          }
+        } catch {
+          /* A learned file that cannot be read is not a reason to stop the turn. */
+        }
         const globalLearned = activeLearned
           .filter((entry) => entry.revision.scope === GLOBAL_SCOPE)
           .map((entry) => ({
@@ -2402,6 +2514,25 @@ export default {
                   throw new Error(
                     `The method ${unsatisfied.map((g) => g.join(" or ")).join(" and ")} covers this request and none of them was loaded in this session. Call the skill tool with id ${unsatisfied[0][0]} first, then record the finding from what it had you observe.`,
                   );
+                const cited = knowledge.evidence(scope, input.evidence ?? []);
+                const captures = knowledge
+                  .audits(scope, "capture", 200)
+                  .flatMap((row) => {
+                    try {
+                      const detail = JSON.parse(row.detail);
+                      return detail && typeof detail === "object" ? [detail] : [];
+                    } catch {
+                      return [];
+                    }
+                  });
+                // Proof follows the finding, not the session topic. A recon
+                // note recorded during an exploit request does not owe a PoC.
+                const gaps = proofGaps({
+                  skills: enforcedGroups(routed).flat(),
+                  evidence: cited,
+                  captures,
+                });
+                if (gaps.length) throw new Error(gaps.join(" "));
               }
             }
             return {
@@ -2885,7 +3016,7 @@ export default {
       editor.add({
         name: "cyber_capture",
         description:
-          "Take a visual attestation of a window. The capture shows one window, never the desktop, and it is linked to the observation it attests.",
+          "Take a visual attestation linked to an observation. Browser captures use action browser with a url and run on a private display: they never attach to the operator browser, never take a CDP port, and never steal focus. Terminal captures use action evidence. action shot refuses a browser window.",
         input: {
           type: "object",
           properties: {
@@ -3072,34 +3203,9 @@ export default {
                 const port = Number(input.port);
                 if (!Number.isInteger(port) || port < 1 || port > 65535)
                   throw new Error("Invalid CDP port (must be integer 1..65535)");
-                const script = path.join(coreRoot(), "scripts", "capture_browser.mjs");
-                const args = [script, dest, "--port", String(port)];
-                if (input.url) args.push("--url", String(input.url));
-                await new Promise<void>((resolve, reject) => {
-                  const child = spawn(process.execPath, args, {
-                    stdio: ["ignore", "pipe", "pipe"],
-                    signal: context?.signal,
-                  });
-                  let output = "";
-                  const timer = setTimeout(() => {
-                    child.kill("SIGTERM");
-                  }, 25000);
-                  child.stdout?.on("data", (chunk) => {
-                    output += String(chunk);
-                  });
-                  child.stderr?.on("data", (chunk) => {
-                    output += String(chunk);
-                  });
-                  child.on("error", (error) => {
-                    clearTimeout(timer);
-                    reject(new Error(`${process.execPath} failed: ${error.message}`));
-                  });
-                  child.on("close", (code) => {
-                    clearTimeout(timer);
-                    if (code === 0) return resolve();
-                    reject(new Error(`${process.execPath} failed: ${output.slice(0, 300)}`));
-                  });
-                });
+                throw new Error(
+                  "Attaching to an existing browser is refused. Pass url for an isolated capture on a private display. It does not use the operator browser and does not steal focus.",
+                );
               } else if (typeof input.url === "string" && input.url.trim()) {
                 captureBrowserIsolated({
                   url: input.url.trim(),
@@ -3141,6 +3247,13 @@ export default {
             return { content: JSON.stringify(link) };
           }
           if (!input.window) throw new Error("a capture needs a window");
+          if (
+            !/^[0-9]+$/.test(String(input.window).trim()) &&
+            isBrowserWindowTitle(String(input.window))
+          )
+            throw new Error(
+              "A browser window on the operator display is not a capture subject. Pass action browser with a url. The capture runs on a private display and does not steal focus.",
+            );
           // The desktop is refused before every other requirement: it is never
           // a subject, even when the rest of the request is incomplete.
           const rootId = rootWindowId();
@@ -3153,6 +3266,10 @@ export default {
             ? selectWindowById(list, input.window)
             : selectWindow(list, input.window);
           assertNotRoot(rootId, target.id);
+          if (isBrowserWindowTitle(target.title))
+            throw new Error(
+              "A browser window on the operator display is not a capture subject. Pass action browser with a url. The capture runs on a private display and does not steal focus.",
+            );
           const geometry = windowGeometry(target.id);
           const name = captureName(
             input.observationId,

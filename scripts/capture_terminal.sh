@@ -18,12 +18,11 @@ if [ "${HARNESS_CAPTURE_XVFB:-auto}" != "off" ] && [ -z "${_HARNESS_IN_XVFB:-}" 
   exec xvfb-run -a -s "-screen 0 1280x800x24" sh "$0" "$@"
 fi
 
+# The operator display is never a subject. xvfb-run above owns a private
+# display; without it the caller prints the trace instead of raising a window.
 if [ -z "${_HARNESS_IN_XVFB:-}" ]; then
-  if [ -n "$DISPLAY_ARG" ]; then
-    DISPLAY=$DISPLAY_ARG
-    export DISPLAY
-  fi
-  [ -n "${DISPLAY:-}" ] || { echo "no display" >&2; exit 1; }
+  echo "terminal capture refuses the operator display" >&2
+  exit 1
 fi
 
 LINES=$(wc -l < "$TEXT")
