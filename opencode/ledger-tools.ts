@@ -20,7 +20,7 @@ export function addLedgerTools(editor: any, s: any) {
   editor.add({
     name: "cyber_tasks",
     description:
-      "Keep the running step list. A task closes only against a successful observation. A blocked task must give its reason. Use the cyber_memory action recent to obtain the observation ids that prove the work.",
+      "Maintain the hierarchical engagement task tree (CherryTree-style coverage map exported to couverture.md). Seed branches with action=assets (from entities) or action=coverage, nest sub-steps with action=add + parent, read with tree/markdown, close leaves only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md.",
     input: {
       type: "object",
       properties: {
@@ -318,9 +318,11 @@ export function addLedgerTools(editor: any, s: any) {
         const explicitCov = s.investigation.coverageSummary(scope);
         const tasks = s.taskStore.list(scope);
         const coverage =
-          explicitCov.total > 0
-            ? explicitCov
-            : s.taskCoverageSummary(tasks);
+          typeof s.mergedCoverageSummary === "function"
+            ? s.mergedCoverageSummary(explicitCov, tasks)
+            : explicitCov.total > 0
+              ? explicitCov
+              : s.taskCoverageSummary(tasks);
         const state = s.assembleInvestigation({
           observations: s.knowledge.observationsForSession(
             context.sessionID,
@@ -407,11 +409,14 @@ export function addLedgerTools(editor: any, s: any) {
       if (action === "surface") {
         if (op === "list") {
           const ec = s.investigation.coverageSummary(scope);
+          const tasks = s.taskStore.list(scope);
           return {
             content: JSON.stringify(
-              ec.total > 0
-                ? ec
-                : s.taskCoverageSummary(s.taskStore.list(scope)),
+              typeof s.mergedCoverageSummary === "function"
+                ? s.mergedCoverageSummary(ec, tasks)
+                : ec.total > 0
+                  ? ec
+                  : s.taskCoverageSummary(tasks),
             ),
           };
         }

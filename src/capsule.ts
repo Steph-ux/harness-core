@@ -26,8 +26,22 @@ export interface CapsuleTask {
   title: string;
   status: CapsuleTaskStatus;
   dependsOn: string[];
+  parentId?: string;
   reason?: string;
   evidence?: string[];
+}
+
+export interface CapsuleFinding {
+  id: string;
+  title: string;
+  severity: string;
+  status: string;
+}
+
+export interface CapsuleEntityGroup {
+  type: string;
+  count: number;
+  sample: string[];
 }
 
 export interface CapsuleObservation {
@@ -78,6 +92,10 @@ export interface Capsule {
     /** Addressed coverage (tested + blocked), or null when nothing declared. */
     coveragePct: number | null;
   };
+  /** Findings recorded on the active mission, carried across sessions. */
+  findings?: CapsuleFinding[];
+  /** Entity inventory summary across the scope. */
+  entities?: CapsuleEntityGroup[];
 }
 
 const MAX_TITLE = 200;
@@ -104,6 +122,7 @@ export function capsuleTask(input: {
   title: unknown;
   status: unknown;
   dependsOn?: unknown;
+  parentId?: unknown;
   reason?: unknown;
   evidence?: unknown;
 }): CapsuleTask | undefined {
@@ -118,6 +137,7 @@ export function capsuleTask(input: {
   const dependsOn = Array.isArray(input.dependsOn)
     ? [...new Set(input.dependsOn.filter((d) => identifier(d)))].slice(0, 10)
     : [];
+  const parentId = identifier(input.parentId) ? input.parentId : undefined;
   const status = input.status as CapsuleTaskStatus;
   if (status === "blocked") {
     if (typeof input.reason !== "string" || !input.reason.trim())
@@ -127,6 +147,7 @@ export function capsuleTask(input: {
       title: input.title.slice(0, MAX_TITLE),
       status,
       dependsOn,
+      ...(parentId ? { parentId } : {}),
       reason: input.reason.slice(0, MAX_REASON),
     };
   }
@@ -142,6 +163,7 @@ export function capsuleTask(input: {
     title: input.title.slice(0, MAX_TITLE),
     status,
     dependsOn,
+    ...(parentId ? { parentId } : {}),
     ...(evidence.length ? { evidence } : {}),
   };
 }
@@ -155,6 +177,7 @@ export function capsuleTasks(tasks: readonly Task[]): CapsuleTask[] {
         title: task.title,
         status: task.status,
         dependsOn: task.dependsOn,
+        parentId: task.parentId,
         reason: task.reason,
         evidence: task.evidence,
       }),
@@ -182,6 +205,8 @@ export function capsule(
     processes?: Capsule["processes"];
     references?: Capsule["references"];
     investigation?: Capsule["investigation"];
+    findings?: CapsuleFinding[];
+    entities?: CapsuleEntityGroup[];
   } = {},
 ): Capsule {
   const wanted = [
@@ -216,6 +241,7 @@ export function capsule(
           title: task.title,
           status: "blocked" as const,
           dependsOn: task.dependsOn,
+          ...(task.parentId ? { parentId: task.parentId } : {}),
           reason:
             "Stored task cannot justify its state; repair it before closure",
         },
@@ -236,13 +262,10 @@ export function capsule(
     })
     .filter((task): task is CapsuleTask => task !== undefined);
   let recent: CapsuleObservation[] = [];
+  const obsLimit = options.observations ?? MAX_OBSERVATIONS;
   try {
     recent = knowledge
-      .observationsForSession(
-        sessionID,
-        scope,
-        options.observations ?? MAX_OBSERVATIONS,
-      )
+      .observationsForSession(sessionID, scope, obsLimit)
       .map((item) => ({
         id: item.id,
         tool: item.tool,
@@ -252,6 +275,38 @@ export function capsule(
       }));
   } catch {
     /* A session that has no row yet has no observation. */
+  }
+  // When resuming in a brand-new session of the same scope with active work
+  // (tasks, mission, findings, entities, approvals, processes, or references),
+  // carry over the most recent verified observations from earlier sessions.
+  const hasScopeWork = Boolean(
+    tasks.length ||
+      options.mission ||
+      options.findings?.length ||
+      options.entities?.length ||
+      options.approvals?.length ||
+      options.processes?.length ||
+      options.references?.length,
+  );
+  if (
+    !recent.length &&
+    hasScopeWork &&
+    typeof (knowledge as { observationsForScope?: unknown }).observationsForScope ===
+      "function"
+  ) {
+    try {
+      recent = knowledge
+        .observationsForScope(scope, Math.min(obsLimit, 10))
+        .map((item) => ({
+          id: item.id,
+          tool: item.tool,
+          success: item.success,
+          timestamp: item.timestamp,
+          output: item.output.slice(0, MAX_OUTPUT),
+        }));
+    } catch {
+      /* An empty scope has no prior observations. */
+    }
   }
   const proofList = [...proofs.values()];
   const mergedObservations = new Map<string, CapsuleObservation>();
@@ -273,6 +328,8 @@ export function capsule(
     ...(options.processes?.length ? { processes: options.processes } : {}),
     ...(options.references?.length ? { references: options.references } : {}),
     ...(options.investigation ? { investigation: options.investigation } : {}),
+    ...(options.findings?.length ? { findings: options.findings } : {}),
+    ...(options.entities?.length ? { entities: options.entities } : {}),
   };
 }
 
@@ -284,7 +341,9 @@ export function capsuleText(value: Capsule): string {
     !value.mission &&
     !value.approvals?.length &&
     !value.processes?.length &&
-    !value.references?.length
+    !value.references?.length &&
+    !value.findings?.length &&
+    !value.entities?.length
   )
     return "";
   return compactCapsuleText(value);
@@ -308,9 +367,63 @@ export function capsuleJson(value: Capsule): string {
 // Compact text — what the model actually sees
 // ---------------------------------------------------------------------------
 
-function taskLine(task: CapsuleTask): string {
-  const tag = task.status === "blocked" ? `blocked: ${task.reason ?? "?"}` : task.status;
-  return `  [${tag}] ${task.title.slice(0, 120)}`;
+function taskLine(task: CapsuleTask, depth = 0): string {
+  const tag =
+    task.status === "blocked" ? `blocked: ${task.reason ?? "?"}` : task.status;
+  return `${"  ".repeat(depth + 1)}[${tag}] (${task.id}) ${task.title.slice(0, 120)}`;
+}
+
+function renderTaskTreeLines(tasks: readonly CapsuleTask[]): string[] {
+  const open = tasks.filter((t) => t.status !== "completed");
+  const completed = tasks.filter((t) => t.status === "completed");
+  const byId = new Map<string, CapsuleTask>();
+  for (const t of tasks) byId.set(t.id, t);
+  const children = new Map<string, CapsuleTask[]>();
+  for (const t of tasks) {
+    if (!t.parentId || !byId.has(t.parentId)) continue;
+    let bucket = children.get(t.parentId);
+    if (!bucket) {
+      bucket = [];
+      children.set(t.parentId, bucket);
+    }
+    bucket.push(t);
+  }
+  const kept = new Set<string>();
+  const markWithAncestors = (start: CapsuleTask) => {
+    let cursor: CapsuleTask | undefined = start;
+    const seen = new Set<string>();
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id);
+      kept.add(cursor.id);
+      cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
+    }
+  };
+  for (const t of open) markWithAncestors(t);
+  for (const t of completed.slice(-MAX_COMPLETED_IN_TEXT)) markWithAncestors(t);
+
+  const lines: string[] = [
+    `Steps: ${tasks.length} total, ${open.length} open/blocked, ${completed.length} completed`,
+  ];
+  const hiddenCompleted = completed.filter((t) => !kept.has(t.id)).length;
+  const visited = new Set<string>();
+  const walk = (node: CapsuleTask, depth: number) => {
+    if (!kept.has(node.id) || visited.has(node.id) || depth > 6) return;
+    visited.add(node.id);
+    lines.push(taskLine(node, depth));
+    for (const child of children.get(node.id) ?? []) walk(child, depth + 1);
+  };
+  for (const t of tasks) {
+    if (!t.parentId || !byId.has(t.parentId)) walk(t, 0);
+  }
+  for (const t of tasks) {
+    if (kept.has(t.id) && !visited.has(t.id)) walk(t, 0);
+  }
+  if (hiddenCompleted > 0)
+    lines.push(`  ... ${hiddenCompleted} earlier completed steps omitted`);
+  lines.push(
+    "  Tree actions: cyber_tasks add (parent=<id>), start/complete/block (id), assets, coverage, export -> couverture.md",
+  );
+  return lines;
 }
 
 function observationLine(obs: CapsuleObservation): string {
@@ -335,19 +448,39 @@ function compactCapsuleText(value: Capsule): string {
     if (m.closed) lines.push(`  closed: ${m.closed.reason}`);
   }
 
-  // ---- tasks: open/blocked first, then a few recent completed ----
-  const open = value.tasks.filter((t) => t.status !== "completed");
-  const completed = value.tasks.filter((t) => t.status === "completed");
-  const recentCompleted = completed.slice(-MAX_COMPLETED_IN_TEXT);
-  const hiddenCompleted = completed.length - recentCompleted.length;
-
-  if (open.length || recentCompleted.length) {
+  // ---- hierarchical CherryTree-compatible task tree ----
+  if (value.tasks.length) {
     lines.push("");
-    lines.push(`Steps: ${value.tasks.length} total, ${open.length} open/blocked, ${completed.length} completed`);
-    for (const t of open) lines.push(taskLine(t));
-    if (hiddenCompleted > 0)
-      lines.push(`  ... ${hiddenCompleted} earlier completed steps omitted`);
-    for (const t of recentCompleted) lines.push(taskLine(t));
+    lines.push(...renderTaskTreeLines(value.tasks));
+  } else if (
+    value.mission ||
+    value.observations.length > 0 ||
+    (value.entities?.length ?? 0) > 0
+  ) {
+    lines.push("");
+    lines.push(
+      "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=mobile|cloud|harness|gaps, or add with parent) and export couverture.md.",
+    );
+  }
+
+  // ---- findings carried across sessions ----
+  if (value.findings?.length) {
+    lines.push("");
+    lines.push(`Findings (${value.findings.length}):`);
+    for (const f of value.findings.slice(-8)) {
+      lines.push(`  ${f.id} [${f.severity}/${f.status}] ${f.title.slice(0, 100)}`);
+    }
+  }
+
+  // ---- entity inventory carried across sessions ----
+  if (value.entities?.length) {
+    lines.push("");
+    const parts = value.entities.map((group) =>
+      group.sample.length
+        ? `${group.type}(${group.count}: ${group.sample.slice(0, 3).join(", ")})`
+        : `${group.type}(${group.count})`,
+    );
+    lines.push(`Known entities: ${parts.join(", ")}`);
   }
 
   // ---- observations: one line each, no output blobs ----

@@ -4,6 +4,52 @@ One entry per decision that is expensive to reverse. Each states what was
 decided, why, and what it costs. New entries go at the top.
 
 
+## 2026-12-02 — MCP routing/visibility, budget-safe routingTable, BACKTRACK on cyber_process, and merged coverage
+
+**Decision.** Active MCP tools (`burpsuite_*`, `maltego_*`, `rea_*`,
+`chrome-devtools`, `playwright`) are wired into matching routes in
+`src/routing.ts` using OpenCode underscore names, added to
+`SECURITY_SYNONYM_GROUPS` (`src/tool-catalog.ts`), reserved up to 3 distinct-MCP
+slots in `ToolRegistry.context()` (with operator-browser scripts filtered out of
+`path` suggestions), and classified in `classifyToolPhase()` / `isExploitTool()`
+(`src/phases.ts`) and `hasHttpTools` (`src/investigation.ts`). `routingTable()`
+keeps rows bounded so `routingTableFooter` can never be truncated past 2,500
+chars. `assembleInvestigation()` resolves executed binaries inside `cyber_process`
+and `shell`/`bash` for `consecutiveExploitFailures` (`BACKTRACK`), and
+`mergedCoverageSummary()` combines explicit `cyber_investigation` surfaces with
+`cyber_tasks` root branches.
+**Why.** MCP servers configured on the host (such as Burp Suite and Maltego) were
+crowded out by `HARNESS_TOOL_HOME` scripts and absent from routing, synonyms,
+and phase detection; `routingTable()` sat at 2,490/2,500 chars near silent
+footer truncation; `cyber_process` exploit failures never incremented `BACKTRACK`;
+and declaring one explicit surface hid open task-tree branches.
+**Cost.** Reserve-slot fairness changes `ToolRegistry.context()` ordering when
+host MCP tools and local scripts both match; merged coverage requires addressing
+both explicit surfaces and open root tasks before passing the coverage gate.
+
+
+## 2026-12-02 — Hierarchical task tree in Continuity, compact gauntlet, and cross-session carryover
+
+**Decision.** `Continuity.` (`capsuleText`) renders the `TaskStore` hierarchy
+with bounded indentation and task IDs alongside `cyber_tasks` tree hints (and
+an explicit `Task tree: empty` prompt when a mission/session has observations or
+entities but zero tasks); `directives()` adds an advisory `TASK TREE` nudge when
+three or more observations accumulate with no coverage tree. Cross-session
+carryover includes `KnowledgeStore.observationsForScope` (when a resumed session
+has no local observations yet) plus active-mission `findings` and scope
+`entities` summaries in `Continuity.`, while keeping `assembleInvestigation`
+session-local. `counterLogicGauntlet()` is compacted under ~2,000 characters
+without dropping any pillar or check, `routeFor` `"full"` lines include target
+skill IDs in `Next:`, and `procedureBlock`/`learnedMethodsBlock` prompt caps are
+tightened (`3000`/`1800` chars).
+**Why.** Models ignored flat step lists without IDs or hierarchy, skipped
+`cyber_tasks` CherryTree coverage workflows (`assets`, `coverage`, `add parent`),
+wasted ~1,800+ extra chars per turn on verbose gauntlet prose, and lost
+cross-session awareness when resuming a scope in a fresh session.
+**Cost.** Slightly larger `Continuity.` blocks on scopes with many nested open
+tasks, active findings, and entities; requires maintaining compact test budgets.
+
+
 ## 2026-12-01 — Isolated-only proof captures, procedure excerpts, and exploit PoC gates
 
 **Decision.** `cyber_capture` refuses CDP port attachment (`port`) and refuses

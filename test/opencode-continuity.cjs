@@ -353,6 +353,48 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(richText.includes("WAITING_APPROVAL") || richText.includes("Waiting"), "a pending scope is never shown as approved");
   assert.ok(richText.includes(approval.id), "pending approvals travel in compact text");
   assert.ok(chunks.some((chunk) => richText.includes(chunk.id)), "recalled references travel in compact text");
+
+  // Hierarchical CherryTree task tree renders indented children with IDs, plus cross-session scope carryover.
+  const parentTask = taskStore.add(scope, { title: "domain:example.test" });
+  const childTask = taskStore.add(scope, { title: "domain:example.test — tls", parent: parentTask.id });
+  platform.upsertEntity(scope, {
+    type: "domain",
+    key: "example.test",
+    observationIds: [proof.id],
+  });
+  const ctrlProof = store.recordObservation({
+    id: observationId("ses_ctx", "call-ctrl"),
+    sessionId: "ses_ctx",
+    scope,
+    tool: "shell",
+    input: { command: "echo control" },
+    output: "control output\n",
+    success: true,
+    timestamp: new Date().toISOString(),
+  });
+  platform.createFinding(scope, {
+    missionId: mission.id,
+    title: "Cross-session test finding",
+    severity: "medium",
+    description: "Carried across sessions in Continuity.",
+    limitations: "Synthetic fixture.",
+    evidence: [proof.id, ctrlProof.id],
+    sources: [chunks[0].id],
+    checks: [
+      { observationId: proof.id, contains: "proved", purpose: "reproduction" },
+      { observationId: ctrlProof.id, contains: "control", purpose: "negative-control" },
+    ],
+  });
+  const resumedEvent = fixture.contextEvent({ sessionID: "ses_resume_scope" });
+  await fixture.hooks.get("context")(resumedEvent);
+  const resumedText = resumedEvent.system.find((block) => block.text.startsWith("Continuity.")).text;
+  assert.ok(resumedText.includes(`(${parentTask.id}) domain:example.test`), "task tree renders parent id and title");
+  assert.ok(resumedText.includes(`    [pending] (${childTask.id}) domain:example.test — tls`), "task tree indents nested child under parent");
+  assert.ok(resumedText.includes("cyber_tasks add"), "task tree hints how to update and export couverture.md");
+  assert.ok(resumedText.includes(proof.id), "resumed session inherits prior scope observation");
+  assert.ok(resumedText.includes("Cross-session test finding"), "resumed session carries mission findings");
+  assert.ok(resumedText.includes("Known entities: domain(1: example.test)"), "resumed session carries entity summary");
+
   platform.decideApproval(scope, approval.id, false, "operator");
   const decided = fixture.contextEvent({ sessionID: "ses_ctx" });
   await fixture.hooks.get("context")(decided);
@@ -363,6 +405,8 @@ module.exports = async ({ assert, jiti }) => {
   const foreign = fixture.contextEvent({ sessionID: "ses_foreign" });
   await fixture.hooks.get("context")(foreign);
   assert.ok(!foreign.system.some((block) => block.text.includes(mission.id)), "another scope cannot see the mission");
+  assert.ok(!foreign.system.some((block) => block.text.includes("Cross-session test finding")), "another scope cannot see findings");
+  assert.ok(!foreign.system.some((block) => block.text.includes("example.test")), "another scope cannot see entities or tasks");
   assert.ok(!foreign.system.some((block) => chunks.some((chunk) => block.text.includes(chunk.id))), "another scope cannot see recalled references");
   const toolHook = fixture.hooks.get("execute.after");
   await toolHook({
@@ -383,7 +427,9 @@ module.exports = async ({ assert, jiti }) => {
     1,
     "a moved session records new evidence in its current scope",
   );
-  assert.match(capsuleText({ scope, sessionID: "ses_empty", tasks: [], open: 0, blocked: 0, observations: [], mission: { id: mission.id, title: "Continuity mission", boundaries: "Local fixtures only", state: "WAITING_APPROVAL", stages: [] } }), /Continuity mission/, "a mission-only capsule is not discarded");
+  const emptyTreeText = capsuleText({ scope, sessionID: "ses_empty", tasks: [], open: 0, blocked: 0, observations: [], mission: { id: mission.id, title: "Continuity mission", boundaries: "Local fixtures only", state: "WAITING_APPROVAL", stages: [] } });
+  assert.match(emptyTreeText, /Continuity mission/, "a mission-only capsule is not discarded");
+  assert.match(emptyTreeText, /Task tree: empty/, "an active mission with no tasks surfaces CherryTree task-tree guidance");
   platform.close();
 
   // A review needs observations.

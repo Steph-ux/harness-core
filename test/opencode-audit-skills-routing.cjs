@@ -738,6 +738,50 @@ module.exports = async ({ assert, jiti }) => {
       "MCP noise is capped in context()",
     );
 
+    // HARNESS_TOOL_HOME must not starve active MCP servers, and operator-browser capture scripts stay excluded
+    const customHome = path.join(workspace, "custom-home");
+    fs.mkdirSync(customHome, { recursive: true });
+    for (let i = 0; i < 8; i += 1) {
+      fs.writeFileSync(
+        path.join(customHome, `idor-helper-${i}.py`),
+        `#!/usr/bin/env python3\n"""Test IDOR access control on API endpoints ${i}."""\n`,
+        { mode: 0o755 },
+      );
+    }
+    fs.writeFileSync(
+      path.join(customHome, "browser_window_capture.sh"),
+      "#!/bin/sh\n# Capture de la fenêtre réelle d'un navigateur.\n",
+      { mode: 0o755 },
+    );
+    const savedHomeBeforeMcp = process.env.HARNESS_TOOL_HOME;
+    process.env.HARNESS_TOOL_HOME = customHome;
+    try {
+      const mcpHost = [
+        { name: "burpsuite_repeater_send_request", description: "Send HTTP request via Burp Repeater" },
+        { name: "maltego_osint_domain_to_dns", description: "OSINT domain recon to DNS via Maltego" },
+        { name: "playwright_browser_navigate", description: "Navigate browser via Playwright" },
+      ];
+      const idorCtx = reg.context(scopeA, "test IDOR on /api/users/2", mcpHost);
+      assert.ok(
+        idorCtx.includes("burpsuite_repeater_send_request"),
+        "reserved MCP slots keep Burp Suite visible even with competing HARNESS_TOOL_HOME scripts",
+      );
+      const osintCtx = reg.context(scopeA, "osint domain recon", mcpHost);
+      assert.ok(
+        osintCtx.includes("maltego_osint_domain_to_dns"),
+        "reserved MCP slots keep Maltego visible on OSINT domain recon",
+      );
+      const emptyCtx = reg.context(scopeA, "", mcpHost);
+      assert.equal(
+        emptyCtx.includes("browser_window_capture.sh"),
+        false,
+        "operator-browser capture scripts in HARNESS_TOOL_HOME are filtered out of capabilities context",
+      );
+    } finally {
+      if (savedHomeBeforeMcp === undefined) delete process.env.HARNESS_TOOL_HOME;
+      else process.env.HARNESS_TOOL_HOME = savedHomeBeforeMcp;
+    }
+
     // scan() JS header parsing (// and /* */), cache key explicit flag, 2-char/synonym discover, installable checks:
     const jsDir = path.join(workspace, "js-tools");
     fs.mkdirSync(path.join(jsDir, "01-web"), { recursive: true });

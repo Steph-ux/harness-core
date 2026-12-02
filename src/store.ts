@@ -398,6 +398,19 @@ export class KnowledgeStore implements StorePort {
       .reverse()
       .map((row) => this.observation(row));
   }
+  /** Most recent observations across all sessions of a scope, oldest first. */
+  observationsForScope(scope: string, limit = 100): Observation[] {
+    this.open();
+    scopeCheck(scope);
+    limitCheck(limit);
+    return this.db
+      .prepare(
+        "SELECT * FROM observations WHERE scope=? ORDER BY rowid DESC LIMIT ?",
+      )
+      .all(scope, limit)
+      .reverse()
+      .map((row) => this.observation(row));
+  }
   /**
    * The sessions of a scope.
    *

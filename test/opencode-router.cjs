@@ -34,6 +34,7 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(jwt.ids.includes("token"), "a token request routes to the token method");
   assert.equal(jwt.ids.length, 1, "one method, not a library");
   assert.match(jwt.block, /harness-jwt/, "the matched skill is named in the block");
+  assert.match(jwt.block, /Next:.*\(harness-/, "chained follow-up routes include exact skill IDs");
   assert.ok(jwt.block.length <= 900, "a matched block stays a decision");
   assert.ok(
     jwt.required.includes("harness-jwt"),
@@ -70,12 +71,20 @@ module.exports = async ({ assert, jiti }) => {
   const none = routeFor("bonjour, comment vas-tu aujourd'hui");
   assert.deepEqual(none.ids, [], "a request with no signal matches no row");
   assert.match(none.block, /^Harness routing\./, "the table is the fallback");
-  assert.ok(routingTable().length <= 2500, "the table is bounded");
+  const fullTable = routingTable();
+  assert.ok(fullTable.length <= 2450, `the table stays bounded with margin (${fullTable.length}/2500)`);
+  assert.match(fullTable, /MCP: burpsuite, maltego/, "the table advertises active MCP tools");
   assert.match(
-    routingTable(),
+    fullTable,
     /a 200 is not a finding\.$/,
     "the closing guidance survives the cap: a new row must be paid for, not truncate the rule",
   );
+  const idorRoute = routeFor("test IDOR on /api/users/2");
+  assert.match(idorRoute.block, /burpsuite_repeater_send_request/, "IDOR/authz routes surface Burp Repeater MCP");
+  assert.ok(idorRoute.block.length <= 900, "authz matched route stays bounded");
+  const osintRoute = routeFor("osint email and username investigation");
+  assert.match(osintRoute.block, /maltego_osint_run_pipeline/, "OSINT route surfaces Maltego MCP");
+  assert.ok(osintRoute.block.length <= 900, "OSINT matched route stays bounded");
 
   // A short keyword must not fire inside a longer word.
   const capital = routeFor("the capital of the country is unknown");

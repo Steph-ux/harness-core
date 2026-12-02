@@ -83,13 +83,48 @@ export interface PhaseInput {
   consecutiveExploitFailures: number;
 }
 
+export function classifyToolPhase(tool: string): OffensivePhase | null {
+  const name = String(tool ?? "").trim();
+  if (!name) return null;
+  if (REPORT_TOOLS.has(name)) return "report";
+  if (POST_EXPLOIT_TOOLS.has(name)) return "post-exploit";
+  if (EXPLOIT_TOOLS.has(name)) return "exploit";
+  if (ENUMERATE_TOOLS.has(name)) return "enumerate";
+  if (RECON_TOOLS.has(name)) return "recon";
+  if (/(?:^|__)maltego[._]/i.test(name)) return "recon";
+  if (/(?:^|__)burpsuite[._](?:sitemap|scope|spider)/i.test(name)) return "recon";
+  if (
+    /(?:^|__)burpsuite[._](?:repeater|intruder|start_scan|collaborator|scanner)/i.test(
+      name,
+    )
+  )
+    return "exploit";
+  if (/(?:^|__)(?:burpsuite|chrome-devtools|playwright|rea)[._]/i.test(name))
+    return "enumerate";
+  if (/(?:^|__)ssh-mcp[._]/i.test(name)) return "post-exploit";
+  return null;
+}
+
+export function isExploitTool(tool: string): boolean {
+  const name = String(tool ?? "").trim();
+  return EXPLOIT_TOOLS_SET.has(name) || classifyToolPhase(name) === "exploit";
+}
+
 export function detectPhase(input: PhaseInput): OffensivePhase {
   const tools = new Set(input.toolsUsed);
-  const reconCount = [...tools].filter((t) => RECON_TOOLS.has(t)).length;
-  const enumCount = [...tools].filter((t) => ENUMERATE_TOOLS.has(t)).length;
-  const exploitCount = [...tools].filter((t) => EXPLOIT_TOOLS.has(t)).length;
-  const postCount = [...tools].filter((t) => POST_EXPLOIT_TOOLS.has(t)).length;
-  const reportCount = [...tools].filter((t) => REPORT_TOOLS.has(t)).length;
+  let reconCount = 0;
+  let enumCount = 0;
+  let exploitCount = 0;
+  let postCount = 0;
+  let reportCount = 0;
+  for (const t of tools) {
+    const phase = classifyToolPhase(t);
+    if (phase === "recon") reconCount += 1;
+    else if (phase === "enumerate") enumCount += 1;
+    else if (phase === "exploit") exploitCount += 1;
+    else if (phase === "post-exploit") postCount += 1;
+    else if (phase === "report") reportCount += 1;
+  }
 
   // 3-failure backtrack: forced return to enumerate
   if (input.consecutiveExploitFailures >= 3) return "enumerate";
@@ -678,93 +713,45 @@ export interface GauntletContext {
 
 export function counterLogicGauntlet(ctx: GauntletContext): string {
   const lines: string[] = [
-    "COUNTER-LOGIC PROTOCOL — Apply to every action, every conclusion, every tool result.",
-    '"Invert, always invert: What if we focus on what we want to avoid rather than what we want to achieve?"',
+    "COUNTER-LOGIC PROTOCOL — Apply to every action and result. Invert expectations.",
+    "PILLAR 1 — INVERSION: Unstated Trust (null/empty/delay/hostile?) | Happy-Path Deception (<200ms 200 OK?) | Out-of-Order (step 3 before 2 / webhook before commit?) | Infinite Resource (disk/RAM/rate limits).",
   ];
 
-  // ── Pillar 1: Inversion & Pre-Mortem (always) ─────────────────────
-  lines.push(
-    "PILLAR 1 — INVERSION & PRE-MORTEM:",
-    "  Unstated Trust: What is assumed never null, never empty, never delayed, never hostile?",
-    "  Happy-Path Deception: Does this only work if every call succeeds in <200ms with valid HTTP 200?",
-    "  Out-of-Order: What if step 3 completes before step 2? What if the webhook arrives before the DB commits?",
-    "  Infinite Resource Illusion: What happens at 100% capacity — disk, RAM, connections, rate limits?",
-  );
-
-  // ── Pillar 2: Offensive Business Logic (phase-adapted) ────────────
   if (ctx.currentPhase === "recon" || ctx.currentPhase === "enumerate") {
     lines.push(
-      "PILLAR 2 — OFFENSIVE LOGIC (recon/enumerate):",
-      "  You're gathering info — are you missing the attack surface in plain sight?",
-      "  JS bundles: grep for /api/, fetch(, hardcoded keys, source maps (.map files), debug code",
-      "  Traffic: capture all requests during normal usage — find undocumented routes, debug endpoints, internal APIs",
-      "  Errors: 404 pages leak framework fingerprints, stack traces leak file paths, headers leak internal hostnames",
-      "  Cookies: decode session cookies (JWT, base64, serialized objects) — what is the server trusting the client to hold?",
+      "PILLAR 2 — OFFENSIVE LOGIC (recon/enumerate): grep JS bundles (/api/, keys, .map); capture undocumented/debug/internal API traffic; mine 404/stack traces/headers; decode JWT/cookies trusted by server.",
     );
   } else if (ctx.currentPhase === "exploit") {
     lines.push(
-      "PILLAR 2 — OFFENSIVE LOGIC (exploit):",
-      "  State-Machine Skips: Can you hit /checkout/confirm without /checkout/validate? Can CANCELLED → ACTIVE via PATCH?",
-      "  TOCTOU: Send 10 concurrent requests — does it transfer/claim/withdraw once or ten times? Is SELECT...UPDATE atomic?",
-      "  Parameter Tampering: Can quantity be -1? Can price be 0? Can items be []? Does float rounding accumulate errors?",
-      "  Callback Forgery: Does the backend trust the client's claim of payment success, or verify server-to-server?",
-      "  IDOR: Does /tenant/A/orders/999 verify order 999 belongs to tenant A, or just findById(999)?",
+      "PILLAR 2 — OFFENSIVE LOGIC (exploit): State-Machine Skips (/confirm without /validate, CANCELLED->ACTIVE) | TOCTOU (10 concurrent requests) | Parameter Tampering (-1, 0, [], float) | Callback Forgery | IDOR (tenant ownership).",
     );
   } else if (ctx.currentPhase === "post-exploit") {
     lines.push(
-      "PILLAR 2 — OFFENSIVE LOGIC (post-exploit):",
-      "  Credentials: What secrets are in memory, disk, env, config files, .env, /proc/1/environ?",
-      "  Trust: What internal services trust this host? Can you pivot user→admin, container→host, tenant→tenant?",
-      "  Persistence: Can you establish cron, systemd, registry, or startup script persistence?",
+      "PILLAR 2 — OFFENSIVE LOGIC (post-exploit): secrets in memory/env/.env/proc; internal trust to pivot (user->admin, container->host, tenant->tenant); cron/systemd/startup persistence.",
     );
   } else {
     lines.push(
-      "PILLAR 2 — OFFENSIVE LOGIC:",
-      "  Greedy Attacker: How do I duplicate value, skip paying, access competitor's data, escalate privileges?",
-      "  Every endpoint: can the step be skipped? Can the state be rolled back? Does the server re-validate what the client sends?",
+      "PILLAR 2 — OFFENSIVE LOGIC: Greedy Attacker mindset — skip steps, roll back state, bypass server re-validation.",
     );
   }
 
-  // ── Pillar 3: Mobile & Client-Side Entropy (always) ───────────────
   lines.push(
-    "PILLAR 3 — CLIENT & MOBILE ENTROPY:",
-    "  Rapid Multi-Tap: 5 taps in 100ms on submit — 5 transactions or 1? Client debounce only or server-enforced?",
-    "  Clock Manipulation: Does trial/token/paywall rely on DateTime.now()? Change device clock and check.",
-    "  Network Flap: Drop network between socket write and server response — is state consistent on reconnect?",
-    "  Back-Gesture During Mutation: Swipe back while payment/migration in progress — what happens?",
-    "  Client-Side Auth: Are route guards and role checks only in JS/Flutter? Call the API directly to find out.",
+    "PILLAR 3 — CLIENT & MOBILE ENTROPY: Rapid Multi-Tap (5x/100ms) | Clock Manipulation | Network Flap mid-write | Back-Gesture during mutation | Client-Side Auth bypass via direct API.",
   );
 
-  // ── Pillar 4: 2nd-Order & Cobra Effects ───────────────────────────
   if (ctx.hasConfirmedFindings) {
     lines.push(
-      "PILLAR 4 — 2ND-ORDER & COBRA (you have confirmed findings):",
-      "  A confirmed XSS chains with CSRF. A confirmed SSRF reaches cloud metadata. A confirmed SQLi reads files.",
-      "  A confirmed IDOR on one endpoint means the same pattern exists on every similar endpoint.",
-      "  Don't collect isolated bugs — build attack chains. What does this finding unlock?",
-      "  Cobra check: does your 'fix' for a blocked path create a worse opening elsewhere?",
+      "PILLAR 4 — 2ND-ORDER & COBRA: build attack chains (XSS chains with CSRF, SSRF->metadata, SQLi->files, lateral IDOR) and verify fixes do not open a worse path.",
     );
   } else {
     lines.push(
-      "PILLAR 4 — 2ND-ORDER & COBRA:",
-      "  If you mark a surface 'clean' — did you test from every context (auth, unauth, different roles, different HTTP methods)?",
-      "  Cobra: a short timeout causes retry storms. A cache saves RAM but serves stale data. Rate-limiting by IP blocks NAT users.",
-      "  What would a tester who proved you wrong do differently?",
+      "PILLAR 4 — 2ND-ORDER & COBRA: test clean claims across auth/unauth/roles/methods; ask what a tester who proved you wrong would do; watch Cobra side-effects.",
     );
   }
 
-  // ── The 4-Step Gauntlet (always) ──────────────────────────────────
   lines.push(
-    "THE 4-STEP GAUNTLET (run on every action):",
-    "  1. ASSUMPTION AUDIT: Name your 3 strongest assumptions about this target right now.",
-    "  2. MALICIOUS PERSONA: Adopt one — The Greedy Attacker (duplicate value, skip paying, access others' data) | The Chaotic Environment (80% packet loss, 45min clock drift, disk read-only, 99% memory) | The Frantic User (double-clicking everything, hammering back, switching apps mid-save).",
-    "  3. BLAST-RADIUS TRACE: If this component fails, what downstream services, tables, views suffer collateral? Graceful degradation or full plane crash?",
-    "  4. HARDENING VERDICT: Prescribe exact defense — atomic DB constraints, idempotency keys, state-machine guards, client debounce.",
-  );
-
-  // ── Quick Reference Checklist (always) ────────────────────────────
-  lines.push(
-    "CHECKLIST: Can any step be skipped or called out of order? Can two identical actions execute concurrently and succeed twice? Are monetary/quantity values checked against <=0 and NaN? Does offline state resolve deterministically? Does a timeout trigger retry storms? Are secrets taken from request bodies instead of verified tokens? Is state clean if user navigates away mid-operation?",
+    "THE 4-STEP GAUNTLET: 1. ASSUMPTION AUDIT (3 assumptions) -> 2. MALICIOUS PERSONA (Greedy Attacker | Chaotic Environment | Frantic User) -> 3. BLAST-RADIUS TRACE -> 4. HARDENING VERDICT (atomic constraints, idempotency, state guards).",
+    "CHECKLIST: Can any step be skipped or reordered? Do two identical actions succeed concurrently? Are <=0/NaN/offline/retry-storm/token/mid-nav cases safe?",
   );
 
   return lines.join("\n");

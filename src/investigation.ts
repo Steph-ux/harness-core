@@ -13,7 +13,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { assertPlainPath, atomicWrite, newId, now } from "./util";
-import { phaseDirective, detectPhase, counterLogicGauntlet, type PhaseInput, EXPLOIT_TOOLS_SET } from "./phases";
+import {
+  phaseDirective,
+  detectPhase,
+  counterLogicGauntlet,
+  type PhaseInput,
+  isExploitTool,
+} from "./phases";
 
 // ---------------------------------------------------------------------------
 // Hypothesis tracker
@@ -645,6 +651,15 @@ export function directives(state: InvestigationState): Directive[] {
         text: `${cov.blocked} surface(s) blocked. Review if the blocker is still valid or if a workaround exists.`,
       });
     }
+  } else if (
+    state.stagnation.length === 0 &&
+    state.observationCount >= 3 &&
+    state.completedWithEvidence === 0
+  ) {
+    result.push({
+      priority: "recommended",
+      text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=mobile|cloud|harness|gaps, or action="add" with parent), close leaves with observation ids, and export couverture.md.`,
+    });
   }
 
   // Deepening discipline — a confirmed finding is a lead, not a conclusion.
@@ -697,8 +712,7 @@ export function directives(state: InvestigationState): Directive[] {
     [...used].some(
       (t) =>
         HTTP_FLOW_TOOLS.has(t) ||
-        t.startsWith("chrome-devtools.") ||
-        t.startsWith("rea."),
+        /(?:^|__)(?:chrome-devtools|rea|burpsuite|playwright)[._]/i.test(t),
     );
   const httpObs =
     state.stagnation.length === 0 && state.observationCount > 8 && hasHttpTools;
@@ -1338,6 +1352,66 @@ export function taskCoverageSummary(
   return CoverageMap.fromEntries(surfacesFromTasks(tasks)).summary();
 }
 
+/**
+ * Merge explicit investigation surfaces with root task-tree branches so
+ * declaring one surface never hides open branches of the task tree.
+ */
+export function mergedCoverageSummary(
+  explicitCov: ReturnType<CoverageMap["summary"]>,
+  tasks: readonly {
+    id: string;
+    title: string;
+    status: string;
+    parentId?: string;
+    evidence?: string[];
+    reason?: string;
+  }[],
+): ReturnType<CoverageMap["summary"]> {
+  const fromTasks = surfacesFromTasks(tasks);
+  if (explicitCov.total === 0) return CoverageMap.fromEntries(fromTasks).summary();
+  if (!fromTasks.length) return explicitCov;
+  const merged = [...explicitCov.surfaces];
+  const seenIds = new Set(merged.map((s) => s.id));
+  const seenLabels = new Set(merged.map((s) => s.label.trim().toLowerCase()));
+  for (const s of fromTasks) {
+    const norm = s.label.trim().toLowerCase();
+    if (seenIds.has(s.id) || (norm && seenLabels.has(norm))) continue;
+    seenIds.add(s.id);
+    if (norm) seenLabels.add(norm);
+    merged.push(s);
+  }
+  return CoverageMap.fromEntries(merged).summary();
+}
+
+function executedToolName(obs: { tool: string; input?: unknown }): string {
+  const input =
+    obs.input && typeof obs.input === "object"
+      ? (obs.input as Record<string, unknown>)
+      : undefined;
+  if (obs.tool === "cyber_process" && input?.action === "run" && Array.isArray(input.argv)) {
+    const bin = input.argv[0];
+    if (typeof bin === "string" && bin.trim()) {
+      return path.posix.basename(bin.trim().replace(/\\/g, "/")) || obs.tool;
+    }
+  }
+  if ((obs.tool === "shell" || obs.tool === "bash") && input) {
+    const raw =
+      typeof input.command === "string"
+        ? input.command
+        : typeof input.cmd === "string"
+          ? input.cmd
+          : "";
+    if (raw.trim()) {
+      for (const token of raw.trim().split(/\s+/)) {
+        const clean = token.replace(/^["']|["']$/g, "");
+        if (!clean || /^[A-Za-z_][A-Za-z0-9_]*=/.test(clean)) continue;
+        return path.posix.basename(clean.replace(/\\/g, "/")) || obs.tool;
+      }
+    }
+  }
+  return obs.tool;
+}
+
 // ---------------------------------------------------------------------------
 // Assembly — the state the host computes on every turn
 // ---------------------------------------------------------------------------
@@ -1387,7 +1461,8 @@ export function assembleInvestigation(opts: {
   let consecutiveExploitFailures = 0;
   for (let i = opts.observations.length - 1; i >= 0; i--) {
     const obs = opts.observations[i];
-    if (EXPLOIT_TOOLS_SET.has(obs.tool) && !obs.success) {
+    const resolved = executedToolName(obs);
+    if ((isExploitTool(obs.tool) || isExploitTool(resolved)) && !obs.success) {
       consecutiveExploitFailures++;
     } else {
       break;
@@ -1397,19 +1472,8 @@ export function assembleInvestigation(opts: {
   const toolSet = new Set<string>();
   for (const o of opts.observations) {
     toolSet.add(o.tool);
-    if (
-      o.tool === "cyber_process" &&
-      o.input &&
-      typeof o.input === "object" &&
-      (o.input as Record<string, unknown>).action === "run" &&
-      Array.isArray((o.input as Record<string, unknown>).argv)
-    ) {
-      const bin = (o.input as Record<string, unknown>).argv[0];
-      if (typeof bin === "string" && bin.trim()) {
-        const base = path.posix.basename(bin.trim().replace(/\\/g, "/"));
-        if (base) toolSet.add(base);
-      }
-    }
+    const resolved = executedToolName(o);
+    if (resolved) toolSet.add(resolved);
   }
 
   return {

@@ -237,6 +237,7 @@ export default {
       InvestigationStore,
       assembleInvestigation,
       addressedPct,
+      mergedCoverageSummary,
       taskCoverageSummary,
       directives,
       investigationBlock,
@@ -901,9 +902,7 @@ export default {
           investigation.tick(scope, invNowMs);
           const explicitCov = investigation.coverageSummary(scope);
           const tasks = taskStore.list(scope);
-          const coverage = explicitCov.total > 0
-            ? explicitCov
-            : taskCoverageSummary(tasks);
+          const coverage = mergedCoverageSummary(explicitCov, tasks);
           invState = assembleInvestigation({
             observations: knowledge.observationsForSession(proofSessionID, scope, 30),
             tasks,
@@ -919,8 +918,48 @@ export default {
         } catch {
           /* The arbiter reads; a read failure is not a reason to stop the turn. */
         }
+        let missionFindings:
+          | { id: string; title: string; severity: string; status: string }[]
+          | undefined;
+        let entitySummary:
+          | { type: string; count: number; sample: string[] }[]
+          | undefined;
+        try {
+          if (mission) {
+            missionFindings = platform
+              .findings(scope, mission.id)
+              .slice(-8)
+              .map((f: any) => ({
+                id: f.id,
+                title: f.title,
+                severity: f.severity,
+                status: f.status,
+              }));
+          }
+          const rawEntities = platform.entities(scope, { limit: 60 });
+          if (rawEntities.length) {
+            const grouped = new Map<string, { count: number; sample: string[] }>();
+            for (const ent of rawEntities) {
+              let bucket = grouped.get(ent.type);
+              if (!bucket) {
+                bucket = { count: 0, sample: [] };
+                grouped.set(ent.type, bucket);
+              }
+              bucket.count += 1;
+              if (bucket.sample.length < 3 && !bucket.sample.includes(ent.key))
+                bucket.sample.push(ent.key);
+            }
+            entitySummary = [...grouped.entries()]
+              .slice(0, 6)
+              .map(([type, info]) => ({ type, ...info }));
+          }
+        } catch {
+          /* Cross-session summaries are advisory; do not block context build. */
+        }
         const state = capsule(taskStore, knowledge, scope, proofSessionID, {
           investigation: invSummary,
+          findings: missionFindings,
+          entities: entitySummary,
           mission: mission
             ? {
                 id: mission.id,
@@ -1071,10 +1110,10 @@ export default {
             const loadedParts = procedureSkills
               .map((id) => ({
                 id,
-                body: procedureExcerpt(readSkillBody(id), 1800),
+                body: procedureExcerpt(readSkillBody(id), 1400),
               }))
               .filter((part) => Boolean(part.body));
-            const procedure = procedureBlock(loadedParts, 4000);
+            const procedure = procedureBlock(loadedParts, 3000);
             if (
               procedure &&
               !event.system.some(
@@ -1204,7 +1243,7 @@ export default {
               }
               return { name: entry.revision.name, body };
             }),
-            2400,
+            1800,
           );
           if (
             learnedText &&
@@ -1945,6 +1984,7 @@ export default {
         COVERAGE_PROFILES,
         hash,
         assembleInvestigation,
+        mergedCoverageSummary,
         taskCoverageSummary,
         directives,
       });

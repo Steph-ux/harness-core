@@ -1020,7 +1020,14 @@ export class ToolRegistry {
             return true;
           })
         : [];
-    const allEntries = [...base, ...cachedHome, ...cachedCli];
+    const OPERATOR_BROWSER_SCRIPT_RE =
+      /browser_window_capture|capture_url_from_omnibox|fen[êe]tre r[ée]elle d'un navigateur|vrai navigateur/i;
+    const isOperatorBrowserScript = (item: ToolCapability): boolean =>
+      item.origin === "path" &&
+      OPERATOR_BROWSER_SCRIPT_RE.test(`${item.name} ${item.description}`);
+    const allEntries = [...base, ...cachedHome, ...cachedCli].filter(
+      (item) => !isOperatorBrowserScript(item),
+    );
     const originRank = (origin: ToolCapability["origin"]) =>
       origin === "managed" ? 0 : origin === "path" ? 1 : 2;
     const rankList = (items: ToolCapability[], q: string) =>
@@ -1041,15 +1048,33 @@ export class ToolRegistry {
       return m ? (m[1] ?? m[2] ?? m[3]).toLowerCase() : null;
     };
     const selected: ToolCapability[] = [];
+    const chosenSet = new Set<ToolCapability>();
     const nsCounts = new Map<string, number>();
     const contextLimit = 10;
+    // Reserve up to 3 slots for top distinct MCP namespaces from the ranked pool
+    // so local HARNESS_TOOL_HOME scripts do not crowd out active MCP servers.
+    const reservedMcp: ToolCapability[] = [];
     for (const item of pool) {
-      if (selected.length >= contextLimit) break;
+      if (reservedMcp.length >= 3) break;
+      if (item.origin !== "host") continue;
+      const ns = mcpNamespace(item.name);
+      if (!ns || (nsCounts.get(ns) ?? 0) >= 1) continue;
+      nsCounts.set(ns, 1);
+      reservedMcp.push(item);
+      chosenSet.add(item);
+    }
+    const remainingBudget = Math.max(0, contextLimit - reservedMcp.length);
+    for (const item of pool) {
+      if (selected.length >= remainingBudget) break;
+      if (chosenSet.has(item)) continue;
       const ns = item.origin === "host" ? mcpNamespace(item.name) : null;
       if (ns && (nsCounts.get(ns) ?? 0) >= 2) continue;
       if (ns) nsCounts.set(ns, (nsCounts.get(ns) ?? 0) + 1);
       selected.push(item);
+      chosenSet.add(item);
     }
+    selected.push(...reservedMcp);
+    selected.sort((a, b) => originRank(a.origin) - originRank(b.origin));
     const header = [
       "Harness capabilities. The inventory is live and is not proof of tool use.",
       "Before acting, compare applicable tools with cyber_toolbox discover; do not claim unavailable tools were executed.",

@@ -73,6 +73,22 @@ module.exports = async function phases({ assert, jiti }) {
     "post-exploit tools + confirmed findings → post-exploit phase",
   );
 
+  assert.equal(
+    detectPhase({ ...baseInput, toolsUsed: ["burpsuite_repeater_send_request"] }),
+    "exploit",
+    "Burp Repeater/Intruder MCP tools classify as exploit phase",
+  );
+  assert.equal(
+    detectPhase({ ...baseInput, toolsUsed: ["burpsuite_get_proxy_history", "playwright_browser_navigate"] }),
+    "enumerate",
+    "Burp proxy/Playwright MCP tools classify as enumerate phase",
+  );
+  assert.equal(
+    detectPhase({ ...baseInput, toolsUsed: ["maltego_osint_domain_to_dns"] }),
+    "recon",
+    "Maltego MCP tools classify as recon phase",
+  );
+
   // -------------------------------------------------------------------------
   // Transition checks
   // -------------------------------------------------------------------------
@@ -401,6 +417,7 @@ module.exports = async function phases({ assert, jiti }) {
     surfacesTotal: 0,
   });
   assert.ok(gauntletRecon.length > 0, "gauntlet always produces output");
+  assert.ok(gauntletRecon.length < 2000, `gauntlet stays compact (${gauntletRecon.length} chars)`);
   assert.ok(gauntletRecon.startsWith("COUNTER-LOGIC PROTOCOL"), "gauntlet starts with protocol marker");
 
   // All 4 pillars present

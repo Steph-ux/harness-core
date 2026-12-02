@@ -27,6 +27,7 @@ module.exports = async ({ assert, jiti }) => {
     CONCLUSION_THRESHOLD,
     surfacesFromTasks,
     taskCoverageSummary,
+    mergedCoverageSummary,
   } = inv;
   const { closingGate } = jiti(path.join(CORE, "src", "capsule.ts"));
 
@@ -1007,6 +1008,97 @@ module.exports = async ({ assert, jiti }) => {
     healthyDirectives.some((d) => d.text.startsWith("COUNTER-LOGIC PROTOCOL")),
     "the gauntlet fires even on a healthy assembled state",
   );
+
+  // Empty coverage tree with observations emits recommended TASK TREE nudge; populated tree does not.
+  const emptyTreeD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov(),
+    completedWithEvidence: 0,
+    observationCount: 4,
+  });
+  assert.ok(
+    emptyTreeD.some((d) => d.priority === "recommended" && d.text.includes("TASK TREE:")),
+    "observations without a task tree nudge seeding cyber_tasks",
+  );
+  const seededTreeD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({ total: 2, tested: 0, untested: 2 }),
+    completedWithEvidence: 0,
+    observationCount: 4,
+  });
+  assert.ok(
+    !seededTreeD.some((d) => d.text.includes("TASK TREE:")),
+    "seeded task tree silences the TASK TREE nudge",
+  );
+
+  // cyber_process exploit failures trigger BACKTRACK
+  const procFailObs = [1, 2, 3].map((i) => ({
+    tool: "cyber_process",
+    hash: `pf${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    input: { action: "run", argv: ["sqlmap", "-u", `https://example.test/${i}`] },
+  }));
+  const procAssembled = assembleInvestigation({
+    observations: procFailObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(procAssembled.consecutiveExploitFailures, 3, "cyber_process exploit argv counts toward exploit failure streak");
+  assert.ok(
+    directives(procAssembled).some((d) => d.text.includes("BACKTRACK")),
+    "3 consecutive cyber_process sqlmap failures trigger BACKTRACK",
+  );
+
+  const mcpFailObs = [1, 2, 3].map((i) => ({
+    tool: "burpsuite_intruder_start_attack",
+    hash: `mf${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+  }));
+  const mcpAssembled = assembleInvestigation({
+    observations: mcpFailObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(mcpAssembled.consecutiveExploitFailures, 3, "Burp MCP intruder failures count toward exploit failure streak");
+
+  // Burp / Chrome DevTools MCP underscore tool names count as HTTP tools for DATA FLOW
+  const mcpFlowD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({ total: 3, tested: 1, untested: 2 }),
+    completedWithEvidence: 0,
+    observationCount: 12,
+    toolsUsed: ["burpsuite_repeater_send_request", "chrome-devtools_navigate_page"],
+  });
+  assert.ok(
+    mcpFlowD.some((d) => d.text.includes("DATA FLOW")),
+    "burpsuite_* and chrome-devtools_* trigger DATA FLOW nudge",
+  );
+
+  // mergedCoverageSummary combines explicit surfaces and open task-tree branches without hiding gaps
+  const merged = mergedCoverageSummary(
+    mkCov({
+      total: 1,
+      tested: 1,
+      untested: 0,
+      surfaces: [{ id: "auth", label: "Authentication", state: "tested", evidence: ["o1"] }],
+    }),
+    [
+      { id: "t-dup", title: "Authentication", status: "pending" },
+      { id: "t-open", title: "SQL Injection", status: "pending" },
+    ],
+  );
+  assert.equal(merged.total, 2, "merged coverage combines explicit surfaces and task branches and deduplicates matching labels");
+  assert.equal(merged.tested, 1, "merged coverage preserves tested explicit surface");
+  assert.equal(merged.untested, 1, "merged coverage exposes open task branch instead of hiding it behind explicit coverage");
 
   fs.rmSync(ws, { recursive: true, force: true });
 };
