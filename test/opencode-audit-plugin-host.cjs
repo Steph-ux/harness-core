@@ -904,6 +904,58 @@ module.exports = async ({ assert, jiti, skip }) => {
       "surface complete requires ALL evidence observations to succeed",
     );
 
+    // context hook respects HARNESS_ROUTER=off for procedureBlock and audits procedure injection
+    const xssRequestParts = [
+      { type: "text", text: "Test reflected XSS payload in search parameter" },
+    ];
+    process.env.HARNESS_ROUTER = "off";
+    const offEvt = fixture.contextEvent({
+      sessionID: "ses_proc_off",
+      messages: [{ info: { role: "user" }, parts: xssRequestParts }],
+    });
+    await fixture.hooks.get("context")(offEvt);
+    delete process.env.HARNESS_ROUTER;
+    assert.equal(
+      offEvt.system.some(
+        (b) =>
+          typeof b?.text === "string" &&
+          (b.text.startsWith("Harness routing.") ||
+            b.text.startsWith("Harness procedure.")),
+      ),
+      false,
+      "HARNESS_ROUTER=off injects neither routing nor procedureBlock",
+    );
+
+    const onEvt = fixture.contextEvent({
+      sessionID: "ses_proc_on",
+      messages: [{ info: { role: "user" }, parts: xssRequestParts }],
+    });
+    await fixture.hooks.get("context")(onEvt);
+    assert.ok(
+      onEvt.system.some(
+        (b) => typeof b?.text === "string" && b.text.startsWith("Harness procedure."),
+      ),
+      "routed request injects procedureBlock when HARNESS_ROUTER is enabled",
+    );
+    assert.ok(
+      knowledge
+        .audits(scopeA, "context.procedure", 20)
+        .some((row) => String(row.detail).includes("ses_proc_on")),
+      "context hook audits procedure injection under context.procedure",
+    );
+
+    const capDef = fixture.tools.get("cyber_capture");
+    assert.match(
+      capDef.input.properties.url.description,
+      /isolated private-display browser/i,
+      "cyber_capture url description reflects isolated private-display browser",
+    );
+    assert.match(
+      capDef.input.properties.port.description,
+      /refused|not allowed/i,
+      "cyber_capture port description states CDP attach is refused",
+    );
+
     // unused variable check silence
     assert.ok(toolRegistry);
     assert.ok(mGate);

@@ -47,6 +47,7 @@ export interface LearnedMethodPart {
 
 export interface ProofEvidence {
   id: string;
+  tool?: string;
   success: boolean;
   input: unknown;
   output: string;
@@ -56,10 +57,23 @@ export interface ProofCapture {
   observationId?: string;
 }
 
+const BROWSER_APP =
+  "(?:google chrome|chromium(?:-browser)?|chrome|mozilla firefox|firefox|microsoft edge|brave(?: browser)?|opera|vivaldi)";
+const BROWSER_EXACT_RE = new RegExp(`^${BROWSER_APP}(?:\\s*\\([^)]+\\))?$`, "i");
+const BROWSER_SUFFIX_RE = new RegExp(
+  `(?:\\s[-–—|]\\s)${BROWSER_APP}(?:\\s*\\([^)]+\\))?$`,
+  "i",
+);
+const BROWSER_PREFIX_RE = new RegExp(`^${BROWSER_APP}(?:\\s[-–—|:]\\s)`, "i");
+
 /** A browser window on the operator display is never a capture subject. */
 export function isBrowserWindowTitle(title: string): boolean {
-  return /\b(?:google chrome|chromium|chrome|firefox|mozilla firefox|microsoft edge|brave|opera|vivaldi)\b/i.test(
-    title,
+  const trimmed = String(title ?? "").trim();
+  if (!trimmed) return false;
+  return (
+    BROWSER_EXACT_RE.test(trimmed) ||
+    BROWSER_SUFFIX_RE.test(trimmed) ||
+    BROWSER_PREFIX_RE.test(trimmed)
   );
 }
 
@@ -68,7 +82,7 @@ export function procedureExcerpt(markdown: string, maxChars: number): string {
   if (typeof markdown !== "string" || !markdown.trim()) return "";
   const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 0;
   if (limit < 40) return "";
-  const body = markdown.replace(/^---\n[\s\S]*?\n---\n?/, "").trim();
+  const body = markdown.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
   if (!body) return "";
   if (body.length <= limit) return body;
   const cut = body.slice(0, limit).replace(/\s+\S*$/, "").trim();
@@ -86,7 +100,7 @@ export function procedureBlock(parts: ProcedurePart[], maxChars: number): string
   );
   if (!usable.length) return "";
   const limit = Number.isFinite(maxChars) ? Math.max(0, Math.floor(maxChars)) : 0;
-  const header = `${PROCEDURE_MARKER} Follow this method. It is already loaded. Do not skip it and do not replace it with a shorter habit.`;
+  const header = `${PROCEDURE_MARKER} Excerpt of the matched method for immediate execution. Follow it without skipping steps; before calling cyber_finding, still load the full method with the skill tool so the ledger records it.`;
   if (limit < header.length + 40) return "";
   const lines = [header];
   let chars = header.length;
@@ -141,12 +155,84 @@ export function learnedMethodsBlock(
   return lines.length > 1 ? lines.join("") : "";
 }
 
+const READ_ONLY_POC_TOOLS = new Set([
+  "read",
+  "read_file",
+  "grep",
+  "glob",
+  "list",
+  "ls",
+  "view",
+  "find",
+]);
+
+const PASSIVE_SHELL_COMMANDS = new Set([
+  "echo",
+  "printf",
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "more",
+  "ls",
+  "dir",
+  "find",
+  "stat",
+  "file",
+  "wc",
+  "grep",
+  "rg",
+  "awk",
+  "sed",
+  "pwd",
+  "which",
+  "test",
+  "true",
+]);
+
+const POC_SCRIPT_RE =
+  /(?:^|[\s"'=:\\/])pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)\b/i;
+
+function leadingCommandName(input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const rec = input as Record<string, unknown>;
+  if (Array.isArray(rec.argv) && rec.argv.length > 0) {
+    const first = String(rec.argv[0] ?? "").trim();
+    const base = first.split(/[\\/]/).pop() ?? "";
+    return base.toLowerCase();
+  }
+  const cmd =
+    typeof rec.command === "string"
+      ? rec.command
+      : typeof rec.cmd === "string"
+        ? rec.cmd
+        : "";
+  if (!cmd.trim()) return "";
+  const tokens = cmd.trim().split(/\s+/);
+  for (const raw of tokens) {
+    const token = raw.replace(/^["']|["']$/g, "");
+    if (!token) continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    const base = token.split(/[\\/]/).pop() ?? "";
+    return base.toLowerCase();
+  }
+  return "";
+}
+
 /** A cited observation that wrote or ran a script under pocs/. */
-export function isPocEvidence(input: unknown, output: string): boolean {
-  const blob = `${inputBlob(input)}\n${typeof output === "string" ? output : ""}`;
-  return /(?:^|[\s"'=])(?:\.{1,2}[\\/])?pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|rb|php|ps1)\b/i.test(
-    blob,
-  );
+export function isPocEvidence(
+  input: unknown,
+  _output = "",
+  tool = "",
+): boolean {
+  const normalizedTool = String(tool ?? "").trim().toLowerCase();
+  if (normalizedTool && READ_ONLY_POC_TOOLS.has(normalizedTool)) return false;
+  const leading = leadingCommandName(input);
+  if (leading && PASSIVE_SHELL_COMMANDS.has(leading)) return false;
+  const rawInput = inputBlob(input);
+  if (!rawInput) return false;
+  const sanitized = rawInput.replace(/https?:\/\/[^\s"'<>|]+/gi, " ");
+  return POC_SCRIPT_RE.test(sanitized);
 }
 
 function inputBlob(input: unknown): string {
@@ -191,7 +277,7 @@ export function proofGaps(args: {
   if (
     exploit &&
     !evidence.some(
-      (row) => row.success && isPocEvidence(row.input, row.output),
+      (row) => row.success && isPocEvidence(row.input, row.output, row.tool),
     )
   )
     gaps.push(

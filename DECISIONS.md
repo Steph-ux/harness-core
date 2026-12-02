@@ -4,6 +4,29 @@ One entry per decision that is expensive to reverse. Each states what was
 decided, why, and what it costs. New entries go at the top.
 
 
+## 2026-12-01 — Isolated-only proof captures, procedure excerpts, and exploit PoC gates
+
+**Decision.** `cyber_capture` refuses CDP port attachment (`port`) and refuses
+operator-display browser windows in `action: "shot"`; browser captures must run
+in an isolated private Xvfb/headless profile via `url`, and `renderTrace` never
+falls back to the operator's live X11 display. In `context` injection (when
+`HARNESS_ROUTER` is not `off`), `procedureBlock` injects bounded matched
+procedure excerpts and `learnedMethodsBlock` injects active learned methods,
+while `cyber_finding create` keeps the explicit `skill`/`cyber_method` load
+requirement (updating the `2026-10-23` note so both immediate guidance and
+ledger auditability hold). Findings routed to exploit skills (`EXPLOIT_SKILLS`)
+require both a linked capture and a non-passive `pocs/` script observation in
+`evidence`; visual findings (`VISUAL_SKILLS`) require a linked capture.
+**Why.** Capturing the operator's live browser risked leaking personal tabs/focus,
+models frequently ignored bare skill names without an inline excerpt, and exploit
+findings without a reproducible PoC script + capture could not be re-checked.
+Disabling `procedureBlock` under `HARNESS_ROUTER=off` preserves A/B control
+isolation.
+**Cost.** Increased prompt budget when methods match or learned methods are
+active; the model must still call `skill` before recording enforced findings;
+finding creation rejects passive (`ls`, `cat`, `echo`, `read_file`) PoC citations.
+
+
 ## 2026-11-27 — No provider is hardcoded-blocked from serving the verifier
 
 **Decision.** `verifierCandidates` in `opencode/plugin.ts` no longer hardcodes

@@ -2,8 +2,8 @@
  * Display and host-command helpers for visual attestations.
  *
  * A capture is one window, never the desktop. A recorded trace is shown in
- * an isolated Xvfb terminal when available (or the operator's terminal if
- * Xvfb is disabled), or printed otherwise. Isolated browser captures run in
+ * an isolated Xvfb terminal when available, or printed otherwise (the
+ * operator display is never used). Isolated browser captures run in
  * a dedicated temporary profile under Xvfb or headless mode without touching
  * the operator's personal browser or foreground focus.
  */

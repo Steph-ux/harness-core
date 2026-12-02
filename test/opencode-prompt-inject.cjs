@@ -19,6 +19,11 @@ module.exports = async ({ assert, jiti }) => {
     "Do the work.",
     "frontmatter is not part of the procedure",
   );
+  assert.equal(
+    procedureExcerpt("---\r\nname: x\r\n---\r\nDo the work.", 100),
+    "Do the work.",
+    "CRLF frontmatter is also stripped from the procedure",
+  );
   assert.match(
     procedureExcerpt(
       "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november",
@@ -34,6 +39,16 @@ module.exports = async ({ assert, jiti }) => {
   );
   assert.match(block, /^Harness procedure\./, "the procedure block is marked");
   assert.match(block, /harness-xss/, "the procedure names the method");
+  assert.doesNotMatch(
+    block,
+    /already loaded/i,
+    "the procedure excerpt header must not claim the skill tool already ran",
+  );
+  assert.match(
+    block,
+    /skill tool/i,
+    "the procedure excerpt reminds the model to load via the skill tool before cyber_finding",
+  );
   assert.equal(procedureBlock([], 4000), "", "no method, no block");
   assert.equal(
     learnedMethodsBlock([], 2000),
@@ -47,11 +62,78 @@ module.exports = async ({ assert, jiti }) => {
   );
 
   assert.equal(isBrowserWindowTitle("Google Chrome"), true, "Chrome is the operator browser");
+  assert.equal(isBrowserWindowTitle("Example - Google Chrome"), true, "Chrome page title is refused");
+  assert.equal(isBrowserWindowTitle("Login — Mozilla Firefox"), true, "Firefox page title is refused");
+  assert.equal(
+    isBrowserWindowTitle("App - Google Chrome (Incognito)"),
+    true,
+    "Incognito Chrome window is refused",
+  );
+  assert.equal(
+    isBrowserWindowTitle("Firefox — Private Browsing"),
+    true,
+    "Private Firefox prefix window is refused",
+  );
   assert.equal(isBrowserWindowTitle("harness-evidence"), false, "the harness terminal is not a browser");
+  assert.equal(
+    isBrowserWindowTitle("qterminal: ~/chrome-devtools"),
+    false,
+    "terminal working inside a chrome-named directory is not a browser window",
+  );
+  assert.equal(
+    isBrowserWindowTitle("vim capture_chrome.py"),
+    false,
+    "editor window on a chrome helper script is not a browser window",
+  );
+  assert.equal(
+    isBrowserWindowTitle("Burp Suite — Firefox proxy config"),
+    false,
+    "proxy tool window mentioning firefox in document title is not a browser window",
+  );
   assert.equal(
     isPocEvidence({ path: "pocs/xss.py" }, "wrote"),
     true,
     "a write under pocs/ is a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ command: "python3 /home/moon/mission/pocs/sqli.py" }, "ok", "cyber_process"),
+    true,
+    "an absolute path script execution under pocs/ is a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ argv: ["python3", "/abs/path/pocs/exploit.py"] }, "ok", "cyber_process"),
+    true,
+    "an argv absolute path script execution under pocs/ is a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ path: "C:\\lab\\pocs\\sqli.py" }, "wrote", "write_file"),
+    true,
+    "a Windows path write under pocs\\ is a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ command: "ls pocs/" }, "pocs/xss.py", "cyber_process"),
+    false,
+    "listing pocs/ directory does not count as running a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ command: "echo pocs/fake.py" }, "pocs/fake.py", "cyber_process"),
+    false,
+    "echoing a pocs/ filename does not count as a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ command: "cat pocs/xss.py" }, "print(1)", "cyber_process"),
+    false,
+    "reading a pocs/ script with cat does not count as running a PoC",
+  );
+  assert.equal(
+    isPocEvidence({ command: "curl https://example.test/pocs/xss.py" }, "200", "cyber_process"),
+    false,
+    "a URL containing /pocs/ is not a local PoC script",
+  );
+  assert.equal(
+    isPocEvidence({ path: "pocs/xss.py" }, "print(1)", "read_file"),
+    false,
+    "read_file on a pocs/ script does not satisfy the PoC gate",
   );
   assert.equal(
     isPocEvidence({ command: "curl https://example.test" }, "200"),
@@ -80,6 +162,24 @@ module.exports = async ({ assert, jiti }) => {
     /pocs\//,
     "a capture without a PoC script is still refused",
   );
+  assert.match(
+    proofGaps({
+      skills: ["harness-xss"],
+      evidence: [
+        ...evidence,
+        {
+          id: "obs-read-poc",
+          tool: "read_file",
+          success: true,
+          input: { path: "pocs/xss.py" },
+          output: "print(1)",
+        },
+      ],
+      captures: [{ observationId: "obs-r" }],
+    }).join(" "),
+    /pocs\//,
+    "read_file on a PoC script does not satisfy proofGaps",
+  );
   assert.deepEqual(
     proofGaps({
       skills: ["harness-xss"],
@@ -87,15 +187,16 @@ module.exports = async ({ assert, jiti }) => {
         ...evidence,
         {
           id: "obs-poc",
+          tool: "cyber_process",
           success: true,
-          input: { command: "python3 pocs/xss.py" },
-          output: "ran pocs/xss.py",
+          input: { command: "python3 /abs/pocs/xss.py" },
+          output: "ran /abs/pocs/xss.py",
         },
       ],
       captures: [{ observationId: "obs-r" }],
     }),
     [],
-    "a linked capture and a pocs/ script satisfy the gate",
+    "a linked capture and an absolute-path pocs/ script satisfy the gate",
   );
   assert.deepEqual(
     proofGaps({

@@ -389,6 +389,12 @@ async function startPrivateXvfb() {
   const bin = findExecutable(["/usr/bin/Xvfb"], ["Xvfb"]);
   if (!bin) return null;
   for (let n = 40; n < 80; n++) {
+    if (
+      fs.existsSync(`/tmp/.X11-unix/X${n}`) ||
+      fs.existsSync(`/tmp/.X${n}-lock`)
+    ) {
+      continue;
+    }
     const display = `:${n}`;
     const proc = spawn(
       bin,
@@ -408,6 +414,10 @@ async function startPrivateXvfb() {
 }
 
 function capturePrivateWindow(display, dest) {
+  const resolved = path.resolve(dest);
+  assertPlainPath(resolved);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  assertPlainPath(resolved);
   const classes = ["chromium", "google-chrome", "chrome"];
   let id = "";
   for (const cls of classes) {
@@ -425,12 +435,24 @@ function capturePrivateWindow(display, dest) {
     if (id) break;
   }
   if (!id) return false;
-  const shot = runOnDisplay(display, "import", ["-window", id, dest], 15000);
-  return (
-    shot.status === 0 &&
-    fs.existsSync(dest) &&
-    fs.statSync(dest).size > 32
-  );
+  const shot = runOnDisplay(display, "import", ["-window", id, resolved], 15000);
+  if (shot.status !== 0 || !fs.existsSync(resolved)) return false;
+  let buf;
+  try {
+    buf = fs.readFileSync(resolved);
+  } catch {
+    return false;
+  }
+  if (buf.length < 32 || !buf.subarray(0, 8).equals(PNG_MAGIC)) {
+    try {
+      fs.unlinkSync(resolved);
+    } catch {
+      /* ignore cleanup error on invalid output */
+    }
+    return false;
+  }
+  fs.chmodSync(resolved, 0o600);
+  return true;
 }
 
 async function captureIsolated(opts) {
@@ -545,15 +567,14 @@ async function captureOnPrivateDisplay(opts, display) {
     if (!target?.webSocketDebuggerUrl)
       throw new Error("Isolated browser opened no debuggable page target");
     const remaining = Math.max(2000, deadline - Date.now());
-    await cdpScreenshot(target.webSocketDebuggerUrl, Math.min(remaining, 8000), true);
+    const fallbackPng = await cdpScreenshot(
+      target.webSocketDebuggerUrl,
+      Math.min(remaining, 8000),
+      true,
+    );
     const windowShot = capturePrivateWindow(display, opts.dest);
     if (!windowShot) {
-      const data = await cdpScreenshot(
-        target.webSocketDebuggerUrl,
-        Math.max(2000, deadline - Date.now()),
-        false,
-      );
-      writePng(opts.dest, data);
+      writePng(opts.dest, fallbackPng);
     }
     return {
       url: target.url,

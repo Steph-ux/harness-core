@@ -1050,49 +1050,61 @@ export default {
         // The matched method, already in the turn. Naming the skill is not
         // enough: the model does not call it. Recent observations can add one
         // pivot skill. They do not change what a finding is required to have
-        // loaded; that stays the request and the finding text.
-        try {
-          const procedureSkills = [...routing.skills];
-          const recent = knowledge
-            .observationsForSession(proofSessionID, scope, 8)
-            .map(
-              (row: any) =>
-                `${row.tool} ${String(row.output ?? "").slice(0, 80)}`,
-            )
-            .join("\n")
-            .slice(0, 700);
-          if (recent.trim()) {
-            for (const id of routeFor(recent).skills)
-              if (!procedureSkills.includes(id) && procedureSkills.length < 2)
-                procedureSkills.push(id);
+        // loaded; that stays the request and the finding text. Disabled when
+        // HARNESS_ROUTER=off so the A/B control arm receives no routed procedure.
+        if (!routerOff) {
+          try {
+            const procedureSkills = [...routing.skills];
+            const recent = knowledge
+              .observationsForSession(proofSessionID, scope, 8)
+              .map(
+                (row: any) =>
+                  `${row.tool} ${String(row.output ?? "").slice(0, 80)}`,
+              )
+              .join("\n")
+              .slice(0, 700);
+            if (recent.trim()) {
+              for (const id of routeFor(recent).skills)
+                if (!procedureSkills.includes(id) && procedureSkills.length < 2)
+                  procedureSkills.push(id);
+            }
+            const loadedParts = procedureSkills
+              .map((id) => ({
+                id,
+                body: procedureExcerpt(readSkillBody(id), 1800),
+              }))
+              .filter((part) => Boolean(part.body));
+            const procedure = procedureBlock(loadedParts, 4000);
+            if (
+              procedure &&
+              !event.system.some(
+                (block: any) =>
+                  typeof block?.text === "string" &&
+                  block.text.startsWith(PROCEDURE_MARKER),
+              )
+            ) {
+              const routeAtNow = event.system.findIndex(
+                (block: any) =>
+                  typeof block?.text === "string" &&
+                  block.text.startsWith(ROUTER_MARKER),
+              );
+              event.system.splice(
+                routeAtNow >= 0 ? routeAtNow + 1 : position + 1,
+                0,
+                {
+                  type: "text",
+                  text: procedure,
+                },
+              );
+              knowledge.audit(scope, "context.procedure", {
+                sessionID: event.sessionID,
+                skills: loadedParts.slice(0, 2).map((part) => part.id),
+                chars: procedure.length,
+              });
+            }
+          } catch {
+            /* A missing skill file is not a reason to stop the turn. */
           }
-          const procedure = procedureBlock(
-            procedureSkills.map((id) => ({
-              id,
-              body: procedureExcerpt(readSkillBody(id), 1800),
-            })),
-            4000,
-          );
-          if (
-            procedure &&
-            !event.system.some(
-              (block: any) =>
-                typeof block?.text === "string" &&
-                block.text.startsWith(PROCEDURE_MARKER),
-            )
-          ) {
-            const routeAtNow = event.system.findIndex(
-              (block: any) =>
-                typeof block?.text === "string" &&
-                block.text.startsWith(ROUTER_MARKER),
-            );
-            event.system.splice(routeAtNow >= 0 ? routeAtNow + 1 : position + 1, 0, {
-              type: "text",
-              text: procedure,
-            });
-          }
-        } catch {
-          /* A missing skill file is not a reason to stop the turn. */
         }
 
         // The closing gate. It answers "are we done?" from the state, not
@@ -1212,6 +1224,13 @@ export default {
             event.system.splice(anchor >= 0 ? anchor + 1 : 1, 0, {
               type: "text",
               text: learnedText,
+            });
+            knowledge.audit(scope, "context.learned", {
+              sessionID: event.sessionID,
+              skills: activeLearned
+                .slice(0, 3)
+                .map((entry) => entry.revision.name),
+              chars: learnedText.length,
             });
           }
         } catch {
@@ -3024,7 +3043,7 @@ export default {
               type: "string",
               enum: ["windows", "shot", "evidence", "browser"],
               description:
-                "List the windows of the display, capture one of them, capture the terminal of the harness, or capture a browser page via CDP (no automation banner).",
+                "List the windows of the display, capture one non-browser window, capture the terminal of the harness, or capture a URL in an isolated private-display browser.",
             },
             processId: {
               type: "string",
@@ -3048,17 +3067,17 @@ export default {
             url: {
               type: "string",
               description:
-                "URL substring to match the browser tab, for action browser. Without it, the first tab is captured.",
+                "Target URL (http/https/data/about) to open and capture in an isolated private-display browser, for action browser.",
             },
             port: {
               type: "number",
               description:
-                "Chrome DevTools port, for action browser. Default 9222.",
+                "Deprecated and refused. Attaching to an existing browser CDP port is not allowed; pass url instead.",
             },
             file: {
               type: "string",
               description:
-                "Path to an existing screenshot PNG to register as evidence, for action browser. When set, no CDP call is made.",
+                "Path to an existing screenshot PNG to register as evidence, for action browser. When set, no browser is launched.",
             },
           },
           required: ["action"],
