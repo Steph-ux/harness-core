@@ -13,6 +13,7 @@
 import type { KnowledgeStore } from "./store";
 import type { Task, TaskStore } from "./tasks";
 import { CONCLUSION_THRESHOLD } from "./investigation";
+import { configuredMaxParallel } from "./types";
 import { json } from "./util";
 
 export type CapsuleTaskStatus =
@@ -96,6 +97,11 @@ export interface Capsule {
   findings?: CapsuleFinding[];
   /** Entity inventory summary across the scope. */
   entities?: CapsuleEntityGroup[];
+  /** Independent tasks ready to delegate to specialized subagents in parallel. */
+  delegation?: {
+    maxParallel: number;
+    ready: { id: string; title: string }[];
+  };
 }
 
 const MAX_TITLE = 200;
@@ -207,6 +213,7 @@ export function capsule(
     investigation?: Capsule["investigation"];
     findings?: CapsuleFinding[];
     entities?: CapsuleEntityGroup[];
+    maxParallel?: number;
   } = {},
 ): Capsule {
   const wanted = [
@@ -315,6 +322,32 @@ export function capsule(
     mergedObservations.delete(item.id);
     mergedObservations.set(item.id, item);
   }
+  const maxParallel = options.maxParallel ?? configuredMaxParallel();
+  let delegation: Capsule["delegation"];
+  if (
+    maxParallel >= 2 &&
+    typeof (taskStore as { delegable?: unknown }).delegable === "function"
+  ) {
+    try {
+      const blockedIds = new Set(
+        tasks.filter((t) => t.status === "blocked").map((t) => t.id),
+      );
+      const ready = taskStore
+        .delegable(scope)
+        .filter((t) => !blockedIds.has(t.id));
+      if (ready.length >= 2) {
+        delegation = {
+          maxParallel,
+          ready: ready.slice(0, maxParallel).map((t) => ({
+            id: t.id,
+            title: t.title.slice(0, 120),
+          })),
+        };
+      }
+    } catch {
+      /* Delegation hints are advisory; do not hold the capsule. */
+    }
+  }
   return {
     scope,
     sessionID,
@@ -330,6 +363,7 @@ export function capsule(
     ...(options.investigation ? { investigation: options.investigation } : {}),
     ...(options.findings?.length ? { findings: options.findings } : {}),
     ...(options.entities?.length ? { entities: options.entities } : {}),
+    ...(delegation ? { delegation } : {}),
   };
 }
 
@@ -461,6 +495,20 @@ function compactCapsuleText(value: Capsule): string {
     lines.push(
       "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=mobile|cloud|harness|gaps, or add with parent) and export couverture.md.",
     );
+  }
+
+  // ---- parallel subagent delegation for independent branches ----
+  if (value.delegation && value.delegation.ready.length >= 2) {
+    lines.push("");
+    lines.push(
+      `Parallel delegation (up to ${value.delegation.maxParallel} specialized subagents):`,
+    );
+    lines.push(
+      `  ${value.delegation.ready.length} independent branch(es) ready — dispatch 1 domain + 1 skill + 1 branch per subagent; keep the main agent as coordinator for cyber_tasks/cyber_finding (use a separate subagent session for cyber_finding verify):`,
+    );
+    for (const item of value.delegation.ready) {
+      lines.push(`  - (${item.id}) ${item.title.slice(0, 120)}`);
+    }
   }
 
   // ---- findings carried across sessions ----

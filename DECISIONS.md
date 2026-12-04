@@ -4,6 +4,24 @@ One entry per decision that is expensive to reverse. Each states what was
 decided, why, and what it costs. New entries go at the top.
 
 
+## 2026-12-04 — Configurable subagent parallelism (default 6), lock backoff, and Continuity delegation
+
+**Decision.** `DEFAULT_CONFIG.maxParallel` is raised from `3` to `6`, governed
+by `configuredMaxParallel()` (`HARNESS_MAX_PARALLEL`, clamped to `1..12`).
+`TaskStore.acquireLock` and `InvestigationStore.acquireLock` use a bounded
+backoff sequence (`[15, 25, 40, 60]` ms) before raising concurrent-update
+errors. When at least two unblocked tasks are ready in `TaskStore.delegable()`
+and `maxParallel >= 2`, `capsule()` / `Continuity.` exposes the ready branches
+for specialized domain subagent delegation while keeping the main agent as
+coordinator.
+**Why.** The harness previously gave no prompt visibility to independent
+branches and failed immediately on momentary lock contention when concurrent
+subagents wrote to `tasks-<scope>.json` or `investigation-<scope>.json`.
+**Cost.** Up to 140 ms worst-case blocking wait when a live process holds a
+lock continuously, plus a small prompt block in `Continuity.` when two or more
+independent branches are ready.
+
+
 ## 2026-12-02 — MCP routing/visibility, budget-safe routingTable, BACKTRACK on cyber_process, and merged coverage
 
 **Decision.** Active MCP tools (`burpsuite_*`, `maltego_*`, `rea_*`,

@@ -238,6 +238,53 @@ module.exports = async ({ assert, jiti }) => {
         /host:www\.bank\.test/,
         "the map carries the asset branches",
       );
+
+      // Concurrent lock retry succeeds when a live lock clears briefly, and still fails when permanently held
+      const { Worker } = require("node:worker_threads");
+      const lockFile = path.join(state, `tasks-${scope}.json.lock`);
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        { mode: 0o600, flag: "wx" },
+      );
+      const sab = new SharedArrayBuffer(4);
+      const ready = new Int32Array(sab);
+      const worker = new Worker(
+        `
+        const fs = require("node:fs");
+        const { workerData } = require("node:worker_threads");
+        const readyArr = new Int32Array(workerData.sab);
+        setTimeout(() => {
+          try { fs.unlinkSync(workerData.lockFile); } catch {}
+        }, 30);
+        Atomics.store(readyArr, 0, 1);
+        Atomics.notify(readyArr, 0);
+        `,
+        { eval: true, workerData: { lockFile, sab } },
+      );
+      Atomics.wait(ready, 0, 0, 2000);
+      const recoveredTask = tasks.add(scope, { title: "recovered-after-short-lock" });
+      assert.equal(
+        recoveredTask.title,
+        "recovered-after-short-lock",
+        "TaskStore retries past brief live lock contention",
+      );
+      await worker.terminate();
+
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+        { mode: 0o600, flag: "wx" },
+      );
+      try {
+        assert.throws(
+          () => tasks.add(scope, { title: "should-fail-held-lock" }),
+          /Concurrent task update/,
+          "permanently held live lock still fails cleanly after backoff",
+        );
+      } finally {
+        try { fs.unlinkSync(lockFile); } catch {}
+      }
     } finally {
       if (typeof unload === "function") unload();
     }

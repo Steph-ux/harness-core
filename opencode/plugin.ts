@@ -296,7 +296,7 @@ export default {
       selectWindow,
       selectWindowById,
     } = await import(path.join(coreRoot(), "src", "capture.ts"));
-    const { DEFAULT_CONFIG } = await import(
+    const { DEFAULT_CONFIG, configuredMaxParallel } = await import(
       path.join(coreRoot(), "src", "types.ts")
     );
     // The location of the shared store is the core's, not the plugin's.
@@ -960,6 +960,7 @@ export default {
           investigation: invSummary,
           findings: missionFindings,
           entities: entitySummary,
+          maxParallel: configuredMaxParallel(),
           mission: mission
             ? {
                 id: mission.id,

@@ -1090,52 +1090,55 @@ export class InvestigationStore {
   }
 
   private acquireLock(lock: string): number {
-    assertPlainPath(lock);
-    try {
-      return fs.openSync(lock, "wx", 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    const stat = fs.lstatSync(lock, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink())
-      throw new Error("Linked or special harness paths are not allowed");
-    if (stat && isStaleLock(lock, stat)) {
-      const recovery = `${lock}.recover`;
-      assertPlainPath(recovery);
-      let recFd: number | undefined;
+    const retryMs = [15, 25, 40, 60] as const;
+    const waitSignal = new Int32Array(new SharedArrayBuffer(4));
+    for (let attempt = 0; attempt <= retryMs.length; attempt += 1) {
+      assertPlainPath(lock);
       try {
-        recFd = fs.openSync(recovery, "wx", 0o600);
-        const current = fs.lstatSync(lock, { throwIfNoEntry: false });
-        if (
-          current &&
-          !current.isSymbolicLink() &&
-          current.dev === stat.dev &&
-          current.ino === stat.ino &&
-          current.mtimeMs === stat.mtimeMs &&
-          isStaleLock(lock, current)
-        )
-          fs.unlinkSync(lock);
-      } catch {
-        /* Another worker is already recovering or owns the lock. */
-      } finally {
-        if (recFd !== undefined) {
-          fs.closeSync(recFd);
-          try {
-            fs.unlinkSync(recovery);
-          } catch {
-            /* already removed */
-          }
-        }
-      }
-      try {
-        assertPlainPath(lock);
         return fs.openSync(lock, "wx", 0o600);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "EEXIST")
-          throw new Error(
-            "Concurrent investigation update; retry from the current state",
-          );
-        throw error;
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const stat = fs.lstatSync(lock, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink())
+        throw new Error("Linked or special harness paths are not allowed");
+      if (stat && isStaleLock(lock, stat)) {
+        const recovery = `${lock}.recover`;
+        assertPlainPath(recovery);
+        let recFd: number | undefined;
+        try {
+          recFd = fs.openSync(recovery, "wx", 0o600);
+          const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+          if (
+            current &&
+            !current.isSymbolicLink() &&
+            current.dev === stat.dev &&
+            current.ino === stat.ino &&
+            current.mtimeMs === stat.mtimeMs &&
+            isStaleLock(lock, current)
+          )
+            fs.unlinkSync(lock);
+        } catch {
+          /* Another worker is already recovering or owns the lock. */
+        } finally {
+          if (recFd !== undefined) {
+            fs.closeSync(recFd);
+            try {
+              fs.unlinkSync(recovery);
+            } catch {
+              /* already removed */
+            }
+          }
+        }
+        try {
+          assertPlainPath(lock);
+          return fs.openSync(lock, "wx", 0o600);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      if (attempt < retryMs.length) {
+        Atomics.wait(waitSignal, 0, 0, retryMs[attempt]);
       }
     }
     throw new Error(

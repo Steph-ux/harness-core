@@ -178,7 +178,7 @@ export const DEFAULT_CONFIG: HarnessConfig = {
   reviewMaxChars: 20000,
   reviewMaxOutputTokens: 16384,
   reviewModel: null,
-  maxParallel: 3,
+  maxParallel: 6,
   workerTimeoutMs: 120000,
   maxWorkerTurns: 8,
   maxWorkerToolCalls: 16,
@@ -196,6 +196,16 @@ export const DEFAULT_CONFIG: HarnessConfig = {
   autoToolsEnabled: true,
   autoToolsMaxCount: 8,
 };
+
+export function configuredMaxParallel(
+  raw: string | undefined = process.env.HARNESS_MAX_PARALLEL,
+): number {
+  const text = String(raw ?? "").trim();
+  if (!/^\d+$/.test(text)) return DEFAULT_CONFIG.maxParallel;
+  const parsed = Number(text);
+  if (!Number.isInteger(parsed)) return DEFAULT_CONFIG.maxParallel;
+  return Math.max(1, Math.min(12, parsed));
+}
 export const WORKER_ROLES = [
   "recon-agent",
   "web-agent",

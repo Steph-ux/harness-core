@@ -556,6 +556,52 @@ module.exports = async ({ assert, jiti }) => {
     "the review says that no verifier is available",
   );
 
+  const { configuredMaxParallel, DEFAULT_CONFIG } = jiti(
+    path.join(CORE, "src", "types.ts"),
+  );
+  assert.equal(DEFAULT_CONFIG.maxParallel, 6, "default maxParallel is 6");
+  assert.equal(configuredMaxParallel(undefined), 6, "unset HARNESS_MAX_PARALLEL defaults to 6");
+  assert.equal(configuredMaxParallel("10"), 10, "HARNESS_MAX_PARALLEL overrides parallel limit");
+  assert.equal(configuredMaxParallel("99"), 12, "HARNESS_MAX_PARALLEL clamps upper bound to 12");
+  assert.equal(configuredMaxParallel("0"), 1, "HARNESS_MAX_PARALLEL clamps lower bound to 1");
+  assert.equal(configuredMaxParallel("invalid"), 6, "invalid HARNESS_MAX_PARALLEL falls back to default");
+
+  const parWs = fs.mkdtempSync(path.join(os.tmpdir(), "harness-parallel-"));
+  const parState = path.join(parWs, "state");
+  fs.mkdirSync(parState, { recursive: true });
+  const parTasks = new TaskStore(parState);
+  const parStore = new KnowledgeStore(path.join(parState, "knowledge.sqlite"));
+  const parScope = scopeFor(parWs);
+  try {
+    const b1 = parTasks.add(parScope, { title: "Auth/JWT testing" });
+    const b2 = parTasks.add(parScope, { title: "JS source taint analysis" });
+    const b3 = parTasks.add(parScope, { title: "Dependent final check", dependsOn: [b1.id] });
+    const prevMax = process.env.HARNESS_MAX_PARALLEL;
+    process.env.HARNESS_MAX_PARALLEL = "4";
+    try {
+      const capText = capsuleText(capsule(parTasks, parStore, parScope, "ses_par"));
+      assert.match(
+        capText,
+        /Parallel delegation \(up to 4 specialized subagents\):/,
+        "Continuity surfaces delegable branches with configured HARNESS_MAX_PARALLEL cap",
+      );
+      assert.ok(capText.includes(`(${b1.id}) Auth/JWT testing`), "ready branch 1 listed for delegation");
+      assert.ok(capText.includes(`(${b2.id}) JS source taint analysis`), "ready branch 2 listed for delegation");
+      const delegationSection = capText.slice(capText.indexOf("Parallel delegation"));
+      assert.equal(
+        delegationSection.includes(b3.id),
+        false,
+        "dependent branch is excluded from parallel delegation",
+      );
+    } finally {
+      if (prevMax === undefined) delete process.env.HARNESS_MAX_PARALLEL;
+      else process.env.HARNESS_MAX_PARALLEL = prevMax;
+    }
+  } finally {
+    parStore.close();
+    fs.rmSync(parWs, { recursive: true, force: true });
+  }
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });
