@@ -658,7 +658,7 @@ export function directives(state: InvestigationState): Directive[] {
   ) {
     result.push({
       priority: "recommended",
-      text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=mobile|cloud|harness|gaps, or action="add" with parent), close leaves with observation ids, and export couverture.md.`,
+      text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=deep|mobile|cloud|harness|gaps, or action="add" with parent), close leaves with observation ids, and export couverture.md.`,
     });
   }
 

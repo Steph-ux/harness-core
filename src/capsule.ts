@@ -493,7 +493,7 @@ function compactCapsuleText(value: Capsule): string {
   ) {
     lines.push("");
     lines.push(
-      "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=mobile|cloud|harness|gaps, or add with parent) and export couverture.md.",
+      "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=deep|mobile|cloud|harness|gaps, or add with parent) and export couverture.md.",
     );
   }
 

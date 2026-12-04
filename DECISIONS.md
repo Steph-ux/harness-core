@@ -4,6 +4,23 @@ One entry per decision that is expensive to reverse. Each states what was
 decided, why, and what it costs. New entries go at the top.
 
 
+## 2026-12-04 — Full-spectrum deep coverage profile
+
+**Decision.** Add `COVERAGE_PROFILES.deep` (`18` domain branches from authorized
+boundaries, OSINT/DNS, ports/TLS/headers, content/JS/secrets, injections/API,
+auth/authz/business-logic, CVE/source/binary/fuzzing, cloud/AD/mobile through
+controlled exploitation, disposable artifact tracking, and independent proof
+verification) alongside its `COVERAGE_CONTRACTS.deep` contract, and list
+`profile=deep` first in `Continuity.`, `directives()`, and `cyber_tasks`.
+**Why.** Without a full-spectrum engagement profile, agents had to invent domain
+trees piecemeal and risked skipping entire attack categories (such as business
+logic, JS/source taint, CVEs, or post-test verification); explicit `deep`
+branches force every applicable domain to close against observations or record a
+verified `blocked` reason.
+**Cost.** Larger initial task trees (`18` root/child nodes) that require explicit
+`blocked` reasons for non-applicable domains (e.g., mobile/AD on pure-web targets).
+
+
 ## 2026-12-04 — Configurable subagent parallelism (default 6), lock backoff, and Continuity delegation
 
 **Decision.** `DEFAULT_CONFIG.maxParallel` is raised from `3` to `6`, governed

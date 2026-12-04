@@ -46,7 +46,7 @@ export function addLedgerTools(editor: any, s: any) {
         profile: {
           type: "string",
           enum: Object.keys(s.COVERAGE_PROFILES),
-          description: "Deep coverage profile: mobile, cloud, harness or gaps.",
+          description: "Deep coverage profile: deep (full-spectrum), mobile, cloud, harness or gaps.",
         },
         title: { type: "string", description: "Task title, for add." },
         id: {

@@ -4,6 +4,29 @@
  * needs its own successful observation before it can close.
  */
 export const COVERAGE_PROFILES = {
+  deep: {
+    title: "Full-spectrum deep engagement coverage",
+    steps: [
+      "scope authorization and engagement boundaries",
+      "reconnaissance, OSINT, DNS and attack surface mapping",
+      "network, bounded port discovery and exposed services",
+      "TLS, cryptographic posture and security headers (CORS/CSP)",
+      "content, directory, endpoint and parameter discovery",
+      "client-side JavaScript bundles, source maps and secrets",
+      "web application injections (XSS, SQLi, SSRF, SSTI, XXE, upload, deser, cache)",
+      "API security (REST, GraphQL, WebSocket, shadow APIs, mass assignment)",
+      "authentication, sessions, JWT, OAuth2, OIDC, SAML and MFA",
+      "authorization, IDOR/BOLA, RBAC/ABAC and privilege escalation",
+      "business logic, state machines, race conditions and tenant isolation",
+      "known CVEs, component vulnerabilities and supply chain / CI-CD",
+      "source code, reverse engineering, binary and controlled fuzzing",
+      "cloud, container, Kubernetes and Active Directory / enterprise IAM",
+      "mobile application static and dynamic surfaces",
+      "controlled exploitation, attack chaining and impact PoCs",
+      "disposable test artifacts traceability and cleanup list",
+      "independent verification, negative controls and evidence review",
+    ],
+  },
   mobile: {
     title: "Mobile application deep coverage",
     steps: [
@@ -80,6 +103,35 @@ export type CoverageProfile = keyof typeof COVERAGE_PROFILES;
  * proof, and what to do when a provider/tool is unavailable.
  */
 export const COVERAGE_CONTRACTS = {
+  deep: {
+    proof: "observation-per-surface-plus-negative-control-and-poc",
+    methods: [
+      "harness-attack-surface",
+      "harness-web-deep",
+      "harness-api-testing",
+      "harness-source-deep",
+      "harness-idor",
+      "harness-jwt",
+      "harness-business-logic",
+      "harness-sqli",
+      "harness-xss",
+      "harness-headers",
+      "harness-component-cve",
+      "harness-logic-cve",
+      "harness-vuln-triage",
+    ],
+    toolFamilies: [
+      "cyber_toolbox",
+      "burpsuite",
+      "maltego",
+      "playwright",
+      "chrome-devtools",
+      "rea",
+      "cyber_cve",
+      "cyber_process",
+    ],
+    missingTool: "not-tested-with-reason",
+  },
   mobile: {
     proof: "observation-per-surface-plus-negative-control",
     methods: [

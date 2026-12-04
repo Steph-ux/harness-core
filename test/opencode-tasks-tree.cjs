@@ -224,6 +224,24 @@ module.exports = async ({ assert, jiti }) => {
         1,
         "a second coverage call does not duplicate the profile",
       );
+      const deepCoverage = JSON.parse(
+        (await tool.execute({ action: "coverage", profile: "deep" }, context))
+          .content,
+      );
+      assert.equal(deepCoverage.steps, 18, "deep profile seeds 18 full-spectrum branches");
+      assert.equal(
+        tasks
+          .tree(scope)
+          .find((node) => node.title === "Full-spectrum deep engagement coverage")
+          .children.length,
+        18,
+        "deep profile plants all 18 full-spectrum domain checks",
+      );
+      const deepAgain = JSON.parse(
+        (await tool.execute({ action: "coverage", profile: "deep" }, context))
+          .content,
+      );
+      assert.equal(deepAgain.created.length, 0, "deep profile planting is idempotent");
       await assert.rejects(
         () => tool.execute({ action: "coverage", profile: "unknown" }, context),
         /Unknown coverage profile/,
