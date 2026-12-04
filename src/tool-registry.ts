@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { assertPlainPath, atomicWrite, hash, redactText } from "./util";
+import { assertPlainPath, atomicWrite, hash, redactText, resolveNodeExecutable } from "./util";
 import { expandSecurityTerms, SECURITY_SHORT_TERMS, toolNote } from "./tool-catalog";
 
 export type ToolLanguage = "mjs" | "py" | "sh";
@@ -496,14 +496,22 @@ export class ToolRegistry {
       "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read())",
       item.file,
     ];
-    const candidates: [string, string[]][] =
-      item.language === "mjs"
-        ? [[process.execPath, ["--check", item.file]]]
-        : item.language === "py"
-          ? (process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]).map(
-              (bin) => [bin, pyArgs],
-            )
-          : [["bash", ["-n", item.file]]];
+    let candidates: [string, string[]][];
+    if (item.language === "mjs") {
+      const nodeBin = resolveNodeExecutable();
+      if (!nodeBin) {
+        throw new Error(
+          "Static syntax check failed: Node.js runtime not found (install node or set HARNESS_NODE_BIN)",
+        );
+      }
+      candidates = [[nodeBin, ["--check", item.file]]];
+    } else if (item.language === "py") {
+      candidates = (process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]).map(
+        (bin) => [bin, pyArgs],
+      );
+    } else {
+      candidates = [["bash", ["-n", item.file]]];
+    }
     let lastError = "unknown";
     for (let i = 0; i < candidates.length; i += 1) {
       const [binary, args] = candidates[i];

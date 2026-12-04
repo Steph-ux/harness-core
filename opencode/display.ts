@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { coreRoot } from "./paths";
-import { assertPlainPath } from "../src/util";
+import { assertPlainPath, resolveNodeExecutable } from "../src/util";
 
 function findExecutable(
   candidates: readonly string[],
@@ -66,6 +66,8 @@ export function findBrowserExecutable(): string | undefined {
     ["chromium", "chromium-browser", "google-chrome"],
   );
 }
+
+export const findNodeExecutable = resolveNodeExecutable;
 
 /** A command of the host, with its output. */
 export function runCommand(
@@ -199,9 +201,15 @@ export function captureBrowserIsolated(
     options.timeoutMs > 0
       ? Math.min(Math.round(options.timeoutMs), 120000)
       : 30000;
+  const nodeBin = findNodeExecutable();
+  if (!nodeBin) {
+    throw new Error(
+      "Node.js runtime not found for isolated browser capture (install node or set HARNESS_NODE_BIN)",
+    );
+  }
   const script = path.join(coreRoot(), "scripts", "capture_browser.mjs");
   const stdout = runCommand(
-    process.execPath,
+    nodeBin,
     [
       script,
       dest,

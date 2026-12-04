@@ -480,6 +480,30 @@ module.exports = async ({ assert, jiti }) => {
     assert.ok(secondPrompt.system.some((entry) =>
       String(entry.text).includes("fixture-validator v3")),
       "same session sees the newest activated version");
+
+    // Regression: when embedded in a standalone host binary, process.execPath is
+    // not node. `.mjs` syntax checks must still resolve the real Node binary.
+    const realExecPath = process.execPath;
+    const origExecPathDesc = Object.getOwnPropertyDescriptor(process, "execPath");
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = path.dirname(realExecPath);
+      Object.defineProperty(process, "execPath", {
+        value: path.join(base, "fake-standalone-host"),
+        configurable: true,
+      });
+      const hostMjs = registry.propose(scope, {
+        name: "non-node-execpath-check",
+        description: "Verify mjs syntax check resolves node when process.execPath is a host binary",
+        language: "mjs",
+        source: "export const ok = 1;\n",
+      });
+      assert.equal(hostMjs.language, "mjs");
+      assert.equal(hostMjs.status, "candidate");
+    } finally {
+      if (origExecPathDesc) Object.defineProperty(process, "execPath", origExecPathDesc);
+      process.env.PATH = savedPath;
+    }
   } finally {
     await unloadPlugins();
     if (originalPath === undefined) delete process.env.PATH;

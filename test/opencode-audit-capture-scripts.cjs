@@ -170,7 +170,8 @@ module.exports = async ({ assert, jiti }) => {
       /Invalid capture timestamp/,
     );
 
-    // ── 2. opencode/display.ts ────────────────────────────────────────────
+    // ── 2. opencode/display.ts & resolveNodeExecutable ───────────────────
+    const { resolveNodeExecutable } = jiti(path.join(CORE, "src", "util.ts"));
     const displayMod = jiti(path.join(CORE, "opencode", "display.ts"));
     assert.equal(
       "waitForTerminalCommand" in displayMod,
@@ -178,7 +179,76 @@ module.exports = async ({ assert, jiti }) => {
       "dead waitForTerminalCommand helper was removed",
     );
     assert.equal(typeof displayMod.hasXvfb, "function");
+    assert.equal(typeof displayMod.findNodeExecutable, "function");
     assert.equal(typeof displayMod.captureBrowserIsolated, "function");
+
+    const fakeHost = path.join(work, "standalone-host");
+    fs.writeFileSync(fakeHost, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const fakeBinDir = path.join(work, "fake-bin");
+    fs.mkdirSync(fakeBinDir, { recursive: true });
+    const fakeNode = path.join(
+      fakeBinDir,
+      process.platform === "win32" ? "node.exe" : "node",
+    );
+    fs.writeFileSync(fakeNode, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const fakeFallback = path.join(work, "fallback-node");
+    fs.writeFileSync(fakeFallback, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    const fakeOverride = path.join(work, "override-node");
+    fs.writeFileSync(fakeOverride, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+    assert.equal(
+      resolveNodeExecutable({
+        execPath: fakeHost,
+        env: { PATH: fakeBinDir },
+        fallbackPaths: [],
+      }),
+      fakeNode,
+      "non-Node execPath resolves node from PATH instead of self",
+    );
+    assert.equal(
+      resolveNodeExecutable({
+        execPath: fakeHost,
+        env: { PATH: "" },
+        fallbackPaths: [fakeFallback],
+      }),
+      fakeFallback,
+      "non-Node execPath falls back to standard node paths when PATH is empty",
+    );
+    assert.equal(
+      resolveNodeExecutable({
+        execPath: process.execPath,
+        env: { HARNESS_NODE_BIN: fakeOverride, PATH: fakeBinDir },
+        fallbackPaths: [fakeFallback],
+      }),
+      fakeOverride,
+      "HARNESS_NODE_BIN overrides execPath and PATH",
+    );
+    assert.equal(
+      resolveNodeExecutable({
+        execPath: process.execPath,
+        env: { HARNESS_NODE_BIN: path.join(work, "does-not-exist"), PATH: fakeBinDir },
+        fallbackPaths: [fakeFallback],
+      }),
+      undefined,
+      "invalid HARNESS_NODE_BIN does not silently fall back",
+    );
+
+    const savedNodeBin = process.env.HARNESS_NODE_BIN;
+    process.env.HARNESS_NODE_BIN = path.join(work, "missing-node");
+    try {
+      assert.throws(
+        () =>
+          displayMod.captureBrowserIsolated({
+            url: "https://127.0.0.1/",
+            dest: path.join(work, "missing-node.png"),
+          }),
+        /Node\.js runtime not found/,
+      );
+    } finally {
+      if (savedNodeBin === undefined) delete process.env.HARNESS_NODE_BIN;
+      else process.env.HARNESS_NODE_BIN = savedNodeBin;
+    }
+
     assert.throws(
       () =>
         displayMod.captureBrowserIsolated({
@@ -264,8 +334,10 @@ module.exports = async ({ assert, jiti }) => {
 
     // Exercise isolated Chromium capture if browser binary is installed.
     if (displayMod.findBrowserExecutable()) {
+      const realExecPath = process.execPath;
+      const origExecPathDesc = Object.getOwnPropertyDescriptor(process, "execPath");
       const srvProc = spawn(
-        process.execPath,
+        realExecPath,
         [
           "-e",
           'require("node:http").createServer((_,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end("<html><body><h1>Isolated Harness Test</h1></body></html>")}).listen(0,"127.0.0.1",function(){console.log(this.address().port)})',
@@ -286,6 +358,10 @@ module.exports = async ({ assert, jiti }) => {
       });
       const isoDest = path.join(work, "isolated-browser.png");
       try {
+        Object.defineProperty(process, "execPath", {
+          value: path.join(work, "fake-standalone-host"),
+          configurable: true,
+        });
         const res = displayMod.captureBrowserIsolated({
           url: `http://127.0.0.1:${srvPort}/`,
           dest: isoDest,
@@ -294,6 +370,7 @@ module.exports = async ({ assert, jiti }) => {
         assert.equal(res.isolated, true);
         assert.ok(res.bytes > 100 && fs.existsSync(isoDest), "isolated browser capture produced PNG");
       } finally {
+        if (origExecPathDesc) Object.defineProperty(process, "execPath", origExecPathDesc);
         try {
           srvProc.kill("SIGKILL");
         } catch {}

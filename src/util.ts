@@ -342,3 +342,79 @@ export function parseObject(text: string): Record<string, unknown> {
     throw new Error("Expected one JSON object");
   return result as Record<string, unknown>;
 }
+
+export interface NodeExecutableOptions {
+  execPath?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  fallbackPaths?: readonly string[];
+}
+
+function isExecutableFile(file: string, platform: NodeJS.Platform): boolean {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) return false;
+    return platform === "win32" || (stat.mode & 0o111) !== 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolve a Node.js executable for launching `.mjs` scripts or checking JS syntax.
+ *
+ * When embedded inside a standalone host binary, `process.execPath` points to
+ * the host executable rather than `node`, so callers must resolve an actual
+ * Node.js runtime before passing Node-specific flags such as `--check`.
+ */
+export function resolveNodeExecutable(
+  options: NodeExecutableOptions = {},
+): string | undefined {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const override = typeof env.HARNESS_NODE_BIN === "string" ? env.HARNESS_NODE_BIN.trim() : "";
+  if (override) {
+    return isExecutableFile(override, platform) ? override : undefined;
+  }
+  const execPath = options.execPath ?? process.execPath;
+  if (execPath) {
+    const base =
+      platform === "win32"
+        ? path.win32.basename(execPath)
+        : path.basename(execPath);
+    if (/^node(?:js)?(?:\.exe)?$/i.test(base) && isExecutableFile(execPath, platform)) {
+      return execPath;
+    }
+  }
+  const pathValue = env.PATH ?? env.Path ?? "";
+  const delimiter = platform === "win32" ? ";" : ":";
+  const pathDirs = pathValue.split(delimiter).filter(Boolean);
+  const names = platform === "win32" ? ["node"] : ["node", "nodejs"];
+  const exts =
+    platform === "win32"
+      ? (env.PATHEXT || ".EXE;.CMD;.BAT").split(";").filter(Boolean)
+      : [""];
+  const joinPath = platform === "win32" ? path.win32.join : path.join;
+  for (const dir of pathDirs) {
+    for (const name of names) {
+      for (const ext of exts) {
+        const candidate = joinPath(dir, name + ext);
+        if (isExecutableFile(candidate, platform)) return candidate;
+      }
+    }
+  }
+  const fallbackPaths =
+    options.fallbackPaths ??
+    (platform === "win32"
+      ? []
+      : [
+          "/usr/bin/node",
+          "/usr/local/bin/node",
+          "/opt/homebrew/bin/node",
+          "/usr/bin/nodejs",
+        ]);
+  for (const candidate of fallbackPaths) {
+    if (isExecutableFile(candidate, platform)) return candidate;
+  }
+  return undefined;
+}
