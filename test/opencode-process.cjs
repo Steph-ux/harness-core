@@ -354,6 +354,47 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
       "no archived row exposes a run key",
     );
 
+    // Regression: PID reuse mismatch in processStatus() returns unknown even during running deadline window.
+    if (process.platform === "linux") {
+      const { spawn } = require("node:child_process");
+      const { atomicWrite } = jiti(path.join(CORE, "src", "util.ts"));
+      const dummy = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], {
+        stdio: "ignore",
+      });
+      const reuseLog = path.join(state, "traces", "proc-reuse-check.log");
+      fs.mkdirSync(path.dirname(reuseLog), { recursive: true });
+      fs.writeFileSync(reuseLog, "");
+      atomicWrite(
+        `${reuseLog}.result.json`,
+        JSON.stringify({ runKey: "rk-reuse-1", status: "running", startedAt: new Date().toISOString() }),
+      );
+      try {
+        const fakeRec = {
+          id: "proc-reuse-check",
+          scope: "project-reuse",
+          sessionId: "ses_reuse",
+          command: "sleep 15",
+          cwd: workspace,
+          pid: dummy.pid,
+          logPath: reuseLog,
+          startedAt: new Date().toISOString(),
+          deadlineMs: 60000,
+          detached: true,
+          identity: "00000000-0000-0000-0000-000000000000:999999999",
+          runKey: "rk-reuse-1",
+        };
+        assert.equal(
+          processStatus(fakeRec),
+          "unknown",
+          "processStatus refuses PID reuse when stored identity mismatches /proc identity",
+        );
+      } finally {
+        try {
+          dummy.kill("SIGKILL");
+        } catch {}
+      }
+    }
+
   } finally {
     const file = path.join(state, "processes.json");
     for (const record of fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : []) {

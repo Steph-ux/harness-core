@@ -294,8 +294,6 @@ export class TaskStore {
           );
       }
       const rows = this.load(scope);
-      if (dependsOn.some((id) => !rows.some((r) => r.id === id)))
-        throw new Error("Missing task dependency");
       const stamp = now();
       let parentId: string | undefined;
       let inheritedMissionId: string | undefined;
@@ -308,7 +306,6 @@ export class TaskStore {
         if (!cursor) throw new Error("Unknown parent task");
         if (
           explicitMissionId !== undefined &&
-          cursor.missionId !== undefined &&
           cursor.missionId !== explicitMissionId
         )
           throw new Error("Parent task belongs to a different mission");
@@ -346,6 +343,12 @@ export class TaskStore {
         parentId = input.parent;
       }
       const missionId = explicitMissionId ?? inheritedMissionId;
+      for (const depId of dependsOn) {
+        const dep = rows.find((r) => r.id === depId);
+        if (!dep) throw new Error("Missing task dependency");
+        if (dep.missionId !== missionId)
+          throw new Error("Task dependency belongs to a different mission");
+      }
       if (rows.filter((r) => r.missionId === missionId).length >= MAX_TASKS)
         throw new Error(
           "Task capacity reached; archive completed work explicitly",
@@ -497,12 +500,15 @@ export class TaskStore {
     status: TaskStatus,
     reason?: string,
     evidence?: string[],
+    missionId?: string,
   ): Task {
     if (!identifier(id)) throw new Error("Invalid task id");
     return this.mutate(scope, () => {
       const rows = this.load(scope);
       const row = rows.find((entry) => entry.id === id);
       if (!row) throw new Error(`Unknown task ${id}`);
+      if (missionId !== undefined && row.missionId !== missionId)
+        throw new Error("Task belongs to a different mission");
       if (
         ["in-progress", "completed"].includes(status) &&
         row.dependsOn.some(
@@ -556,12 +562,17 @@ export class TaskStore {
     });
   }
 
-  start(scope: string, id: string): Task {
-    return this.transition(scope, id, "in-progress");
+  start(scope: string, id: string, missionId?: string): Task {
+    return this.transition(scope, id, "in-progress", undefined, undefined, missionId);
   }
 
   /** A task closes with the observation that proves it, or it does not close. */
-  complete(scope: string, id: string, evidence: string[]): Task {
+  complete(
+    scope: string,
+    id: string,
+    evidence: string[],
+    missionId?: string,
+  ): Task {
     if (!Array.isArray(evidence) || !evidence.length)
       throw new Error(
         "A completed task requires the observation that proves it",
@@ -571,18 +582,26 @@ export class TaskStore {
       throw new Error(
         "A completed task accepts at most 20 valid observation ids",
       );
-    return this.transition(scope, id, "completed", undefined, ids);
+    return this.transition(scope, id, "completed", undefined, ids, missionId);
   }
 
-  block(scope: string, id: string, reason: string): Task {
+  block(
+    scope: string,
+    id: string,
+    reason: string,
+    missionId?: string,
+  ): Task {
     if (typeof reason !== "string" || !reason.trim())
       throw new Error("A blocked task requires a reason");
-    return this.transition(scope, id, "blocked", reason);
+    return this.transition(scope, id, "blocked", reason, undefined, missionId);
   }
 
-  remove(scope: string, id: string): void {
+  remove(scope: string, id: string, missionId?: string): void {
     this.mutate(scope, () => {
       const rows = this.load(scope);
+      const target = rows.find((r) => r.id === id);
+      if (target && missionId !== undefined && target.missionId !== missionId)
+        throw new Error("Task belongs to a different mission");
       if (rows.some((r) => r.dependsOn.includes(id)))
         throw new Error("Task is still a dependency");
       if (rows.some((r) => r.parentId === id))

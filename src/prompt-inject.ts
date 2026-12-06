@@ -155,7 +155,7 @@ export function learnedMethodsBlock(
   return lines.length > 1 ? lines.join("") : "";
 }
 
-const READ_ONLY_POC_TOOLS = new Set([
+const NON_EXECUTION_POC_TOOLS = new Set([
   "read",
   "read_file",
   "grep",
@@ -164,6 +164,14 @@ const READ_ONLY_POC_TOOLS = new Set([
   "ls",
   "view",
   "find",
+  "write",
+  "write_file",
+  "edit",
+  "edit_file",
+  "patch",
+  "create_file",
+  "replace_file_content",
+  "multi_replace_file_content",
 ]);
 
 const PASSIVE_SHELL_COMMANDS = new Set([
@@ -219,14 +227,24 @@ function leadingCommandName(input: unknown): string {
   return "";
 }
 
-/** A cited observation that wrote or ran a script under pocs/. */
+/** A cited observation that executed a script under pocs/. */
 export function isPocEvidence(
   input: unknown,
   _output = "",
   tool = "",
 ): boolean {
   const normalizedTool = String(tool ?? "").trim().toLowerCase();
-  if (normalizedTool && READ_ONLY_POC_TOOLS.has(normalizedTool)) return false;
+  if (normalizedTool && NON_EXECUTION_POC_TOOLS.has(normalizedTool))
+    return false;
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    const rec = input as Record<string, unknown>;
+    const hasExecutionSurface =
+      typeof rec.command === "string" ||
+      typeof rec.cmd === "string" ||
+      Array.isArray(rec.argv) ||
+      typeof rec.code === "string";
+    if (!hasExecutionSurface) return false;
+  }
   const leading = leadingCommandName(input);
   if (leading && PASSIVE_SHELL_COMMANDS.has(leading)) return false;
   const rawInput = inputBlob(input);
@@ -250,7 +268,7 @@ function inputBlob(input: unknown): string {
  *
  * A route that is neither owes nothing. A capture counts only when it is
  * linked to an observation the finding cites. A PoC counts only when that
- * observation names a script under pocs/.
+ * observation executed a script under pocs/.
  */
 export function proofGaps(args: {
   skills: string[];
@@ -281,7 +299,7 @@ export function proofGaps(args: {
     )
   )
     gaps.push(
-      "This exploit finding needs a PoC script under pocs/ cited in evidence: write the script, run it, and include that observation.",
+      "This exploit finding needs an executed PoC script under pocs/ cited in evidence: write the script, run it, and include the execution observation.",
     );
   return gaps;
 }

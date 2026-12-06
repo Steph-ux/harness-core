@@ -4,7 +4,14 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { assertPlainPath, atomicWrite, newId, now, redactText } from "./util";
+import {
+  assertPlainPath,
+  atomicWrite,
+  newId,
+  now,
+  redactText,
+  resolveNodeExecutable,
+} from "./util";
 export interface ProcessRecord {
   id: string;
   scope: string;
@@ -67,6 +74,13 @@ export function spawnTraced(
     argv.some((p) => typeof p !== "string" || /[\0\r\n]/.test(p))
   )
     throw new Error("Invalid command arguments");
+  const nodeBin = resolveNodeExecutable({
+    env: process.env.HARNESS_NODE
+      ? { ...process.env, HARNESS_NODE_BIN: process.env.HARNESS_NODE }
+      : process.env,
+  });
+  if (!nodeBin)
+    throw new Error("Unable to locate Node.js runtime for command supervisor");
   assertPlainPath(options.logPath);
   fs.mkdirSync(path.dirname(options.logPath), { recursive: true, mode: 0o700 });
   fs.closeSync(fs.openSync(options.logPath, "ax", 0o600));
@@ -87,7 +101,7 @@ export function spawnTraced(
     JSON.stringify({ runKey, status: "running", startedAt: now() }),
   );
   const child = spawn(
-    process.env.HARNESS_NODE || "node",
+    nodeBin,
     [
       fileURLToPath(new URL("./process-supervisor.cjs", import.meta.url)),
       jobPath,
@@ -205,8 +219,13 @@ export function processStatus(record: ProcessRecord): ProcessStatus {
     outcome?.status === "running" &&
     processAlive(record.pid) &&
     Date.now() < Date.parse(record.startedAt) + record.deadlineMs + 5000
-  )
+  ) {
+    if (record.identity) {
+      const current = processIdentity(record.pid);
+      if (current && current !== record.identity) return "unknown";
+    }
     return "running";
+  }
   if (
     !record.runKey &&
     record.identity &&

@@ -500,9 +500,9 @@ module.exports = async ({ assert, jiti, skip }) => {
       id: "obs-deep-poc",
       sessionId: "ses_deep_obs",
       scope: scopeA,
-      tool: "write",
-      input: { path: "pocs/xss.py" },
-      output: "wrote pocs/xss.py",
+      tool: "shell",
+      input: { command: "python3 pocs/xss.py" },
+      output: "ran pocs/xss.py",
       success: true,
       timestamp: new Date().toISOString(),
     });
@@ -581,6 +581,33 @@ module.exports = async ({ assert, jiti, skip }) => {
       ).content,
     );
     assert.ok(sqliCreated.id, "cyber_finding recognizes cyber_method action=load");
+
+    // Audits beyond 200 entries still match exact capture & skill.loaded via SQLite json_extract
+    for (let i = 0; i < 215; i += 1) {
+      knowledge.audit(scopeA, "capture", { observationId: `obs-noise-${i}`, kind: "browser-capture" });
+      knowledge.audit(scopeA, "skill.loaded", { sessionID: `ses-noise-${i}`, name: "harness-dns-enum" });
+    }
+    const oldAuditCap = knowledge.recordObservation({
+      id: "obs-old-audit-cap", sessionId: "ses_deep_obs", scope: scopeA, tool: "shell",
+      input: { command: "python3 pocs/xss2.py" }, output: "XSS payload #2", success: true, timestamp: new Date().toISOString(),
+    });
+    const oldAuditCreated = JSON.parse(
+      (
+        await fixture.tools.get("cyber_finding").execute(
+          {
+            ...xssProposal,
+            title: "XSS past 200-audit window",
+            evidence: [deepRepro.id, deepCtrl.id, oldAuditCap.id],
+            checks: [
+              { observationId: deepRepro.id, contains: "XSS payload", purpose: "reproduction" },
+              { observationId: deepCtrl.id, contains: "benign escaped", purpose: "negative-control" },
+            ],
+          },
+          { sessionID: "ses_deep_obs", agent: "build", messageID: "m2", id: "c2", signal: new AbortController().signal },
+        )
+      ).content,
+    );
+    assert.ok(oldAuditCreated.id, "cyber_finding locates capture and skill.loaded beyond 200 audit entries");
 
     // ── 6. succeeded() metadata.exit===0 + scope collision proofSessionID + sessionCwd ──
     await fixture.hooks.get("execute.after")({

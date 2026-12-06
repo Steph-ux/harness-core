@@ -395,6 +395,21 @@ module.exports = async ({ assert, jiti }) => {
   );
   fs.rmSync(otherDir, { recursive: true, force: true });
 
+  // Regression: SkillUpdater.withLock recovers stale dead-PID lockfiles instead of bricking updates.
+  const skillLock = path.join(state, "skills", ".lock");
+  fs.writeFileSync(
+    skillLock,
+    JSON.stringify({ pid: 99999999, createdAt: Date.now() }),
+    { mode: 0o600 },
+  );
+  const recoveredSkill = skills.propose(scope, {
+    ...method,
+    name: "methode-stale-lock",
+    description: "Verify stale skill lock recovery works cleanly.",
+    procedure: ["Read the target file.", "Check the expected token."],
+  });
+  assert.equal(recoveredSkill.name, "methode-stale-lock", "stale dead-PID skill lock is recovered cleanly");
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });

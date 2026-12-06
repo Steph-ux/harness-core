@@ -173,7 +173,7 @@ export function addLedgerTools(editor: any, s: any) {
     execute: async (input: any, context: any) => {
       const scope = await s.scopeOf(context.sessionID);
       const action = String(input.action);
-      const mission = s.platform.active(scope);
+      const mission = s.platform.active(scope, context.sessionID);
       const missionId = mission?.id;
       if (action === "add") {
         if (!input.title) throw new Error("add requires a title");
@@ -276,12 +276,12 @@ export function addLedgerTools(editor: any, s: any) {
       }
       if (!input.id) throw new Error(`${action} requires a task id`);
       if (action === "start") {
-        const started = s.taskStore.start(scope, input.id);
+        const started = s.taskStore.start(scope, input.id, missionId);
         autoSyncCoverage(s, scope, mission);
         return { content: JSON.stringify(started) };
       }
       if (action === "remove") {
-        s.taskStore.remove(scope, input.id);
+        s.taskStore.remove(scope, input.id, missionId);
         autoSyncCoverage(s, scope, mission);
         return {
           content: JSON.stringify({
@@ -293,7 +293,7 @@ export function addLedgerTools(editor: any, s: any) {
       if (action === "block") {
         if (!input.reason)
           throw new Error("a blocked task requires a reason");
-        const blocked = s.taskStore.block(scope, input.id, input.reason);
+        const blocked = s.taskStore.block(scope, input.id, input.reason, missionId);
         autoSyncCoverage(s, scope, mission);
         return { content: JSON.stringify(blocked) };
       }
@@ -304,7 +304,7 @@ export function addLedgerTools(editor: any, s: any) {
       const proven = s.knowledge.evidence(scope, input.evidence);
       if (proven.some((item: any) => !item.success))
         throw new Error("task evidence must be successful observations");
-      const completed = s.taskStore.complete(scope, input.id, input.evidence);
+      const completed = s.taskStore.complete(scope, input.id, input.evidence, missionId);
       autoSyncCoverage(s, scope, mission);
       return { content: JSON.stringify(completed) };
     },
@@ -374,7 +374,7 @@ export function addLedgerTools(editor: any, s: any) {
         const nowMs = Date.now();
         s.investigation.tick(scope, nowMs);
         const explicitCov = s.investigation.coverageSummary(scope);
-        const missionId = s.platform.active(scope)?.id;
+        const missionId = s.platform.active(scope, context.sessionID)?.id;
         const tasks = s.taskStore.list(scope, missionId);
         const coverage =
           typeof s.mergedCoverageSummary === "function"
@@ -468,7 +468,7 @@ export function addLedgerTools(editor: any, s: any) {
       if (action === "surface") {
         if (op === "list") {
           const ec = s.investigation.coverageSummary(scope);
-          const missionId = s.platform.active(scope)?.id;
+          const missionId = s.platform.active(scope, context.sessionID)?.id;
           const tasks = s.taskStore.list(scope, missionId);
           return {
             content: JSON.stringify(

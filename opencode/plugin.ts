@@ -891,7 +891,7 @@ export default {
         // running step list and the observations that close it, so a resumed
         // session finds the exact state instead of a narration about it.
         const proofSessionID = ensureSession(event.sessionID, scope);
-        const mission = platform.active(scope);
+        const mission = platform.active(scope, event.sessionID);
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
         // A read failure here must never hold the turn.
@@ -2177,6 +2177,9 @@ export default {
               undefined,
               input.root,
             );
+            if (typeof context?.sessionID === "string" && context.sessionID.trim()) {
+              platform.bindSessionMission(scope, context.sessionID, createdMission.id);
+            }
             const chosenProfile =
               input.profile === undefined
                 ? detectCoverageProfile(input.title, input.boundaries)
@@ -2191,7 +2194,7 @@ export default {
             }
             return { content: JSON.stringify(createdMission) };
           }
-          const id = input.id ?? platform.active(scope)?.id;
+          const id = input.id ?? platform.active(scope, context.sessionID)?.id;
           if (!id) throw new Error("a mission id is required");
           if (input.action === "status")
             return {
@@ -2247,8 +2250,13 @@ export default {
           }
           if (input.action === "checkpoints")
             return { content: JSON.stringify(platform.checkpoints(scope, id)) };
-          if (input.action === "resume")
-            return { content: JSON.stringify(platform.resume(scope, id)) };
+          if (input.action === "resume") {
+            const resumed = platform.resume(scope, id);
+            if (typeof context?.sessionID === "string" && context.sessionID.trim()) {
+              platform.bindSessionMission(scope, context.sessionID, id);
+            }
+            return { content: JSON.stringify(resumed) };
+          }
           if (!input.node) throw new Error("the stage is required");
           if (input.action === "retry")
             return {
@@ -2625,20 +2633,12 @@ export default {
                   `${proofSessionID}\0${scope}`,
                 ) ?? [])
                   loaded.add(id);
-                for (const row of knowledge.audits(scope, "skill.loaded", 200)) {
-                  try {
-                    const detail = JSON.parse(row.detail);
-                    if (
-                      detail?.sessionID === proofSessionID &&
-                      typeof detail.name === "string" &&
-                      detail.name
-                    ) {
-                      loaded.add(detail.name);
-                      loaded.add(`${LEARNED_PREFIX}${detail.name}`);
-                    }
-                  } catch {
-                    /* ignore malformed audit detail */
-                  }
+                for (const name of knowledge.loadedSkillsForSession(
+                  scope,
+                  proofSessionID,
+                )) {
+                  loaded.add(name);
+                  loaded.add(`${LEARNED_PREFIX}${name}`);
                 }
                 const unsatisfied = groups.filter(
                   (group) => !group.some((id) => loaded.has(id)),
@@ -2650,16 +2650,10 @@ export default {
                     `The method ${unsatisfied.map((g) => g.join(" or ")).join(" and ")} covers this request and none of them was loaded in this session. Call the skill tool with id ${unsatisfied[0][0]} first, then record the finding from what it had you observe.`,
                   );
                 const cited = knowledge.evidence(scope, input.evidence ?? []);
-                const captures = knowledge
-                  .audits(scope, "capture", 200)
-                  .flatMap((row) => {
-                    try {
-                      const detail = JSON.parse(row.detail);
-                      return detail && typeof detail === "object" ? [detail] : [];
-                    } catch {
-                      return [];
-                    }
-                  });
+                const captures = knowledge.capturesForObservations(
+                  scope,
+                  input.evidence ?? [],
+                );
                 // Proof follows the finding, not the session topic. A recon
                 // note recorded during an exploit request does not owe a PoC.
                 const gaps = proofGaps({
@@ -2806,7 +2800,7 @@ export default {
             }
             if (!stat.isFile() || stat.size < 1 || stat.size > 5000000)
               throw new Error("Invalid dump size");
-            const mission = platform.active(scope),
+            const mission = platform.active(scope, context.sessionID),
               root = mission
                 ? platform.missionRoot(scope, mission.id)
                 : undefined;
@@ -3166,8 +3160,8 @@ export default {
 
       // A capture belongs to the engagement that owns it. Without a declared
       // root, it keeps the historical location under the harness state.
-      const captureRoot = (scope: string) => {
-        const mission = platform.active(scope);
+      const captureRoot = (scope: string, sessionId?: string) => {
+        const mission = platform.active(scope, sessionId);
         const engagement = mission
           ? platform.missionRoot(scope, mission.id)
           : undefined;
@@ -3273,7 +3267,7 @@ export default {
               input.observationId,
               `${input.label ?? "evidence"}-${randomUUID().slice(0, 8)}`,
             );
-            const root = captureRoot(scope);
+            const root = captureRoot(scope, context.sessionID);
             const dest = captureDestination(root, name);
             // The image is the terminal view of the recorded trace: the command
             // and its output. Provenance stays in the audit link, not burned
@@ -3323,7 +3317,7 @@ export default {
               input.observationId,
               `${input.label ?? "browser"}-${randomUUID().slice(0, 8)}`,
             );
-            const root = captureRoot(scope);
+            const root = captureRoot(scope, context.sessionID);
             const dest = captureDestination(root, name);
             const hasValidPng = (buf: Buffer) =>
               buf.length >= 24 &&
@@ -3388,8 +3382,15 @@ export default {
                   "a browser capture requires file, url (for isolated capture), or port",
                 );
               }
-              if (!fs.existsSync(dest) || fs.statSync(dest).size < 32) {
+              if (!fs.existsSync(dest)) {
                 throw new Error("the browser capture is empty or failed");
+              }
+              const destStat = fs.statSync(dest);
+              if (destStat.size < 32) {
+                throw new Error("the browser capture is empty or failed");
+              }
+              if (destStat.size > 25 * 1024 * 1024) {
+                throw new Error("the browser capture file exceeds 25 MB limit");
               }
               image = fs.readFileSync(dest);
               if (!hasValidPng(image)) {
@@ -3445,7 +3446,7 @@ export default {
             input.observationId,
             `${input.label ?? "capture"}-${randomUUID().slice(0, 8)}`,
           );
-          const root = captureRoot(scope);
+          const root = captureRoot(scope, context.sessionID);
           const dest = captureDestination(root, name);
           const capture = captureWindow(target.id, dest);
           if (!isFramed(capture, geometry)) {

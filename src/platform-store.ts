@@ -82,9 +82,9 @@ export class PlatformStore {
       const version = Number(
         this.db.prepare("PRAGMA user_version").get()!.user_version,
       );
-      if (version > 7)
+      if (version > 8)
         throw new Error("Platform database version is newer than this harness");
-      if (version === 7) return;
+      if (version === 8) return;
       if (version === 0)
         this.db.exec(`
    CREATE TABLE IF NOT EXISTS missions(id TEXT PRIMARY KEY,scope TEXT NOT NULL,title TEXT NOT NULL,boundaries TEXT NOT NULL,created TEXT NOT NULL,UNIQUE(id,scope));
@@ -163,6 +163,10 @@ export class PlatformStore {
         this.db.exec(`
       CREATE TABLE IF NOT EXISTS mission_closures(mission_id TEXT NOT NULL,scope TEXT NOT NULL,reason TEXT NOT NULL,timestamp TEXT NOT NULL,PRIMARY KEY(mission_id,scope),FOREIGN KEY(mission_id,scope) REFERENCES missions(id,scope));
       PRAGMA user_version=7;`);
+      if (version < 8)
+        this.db.exec(`
+      CREATE TABLE IF NOT EXISTS session_missions(scope TEXT NOT NULL,session_id TEXT NOT NULL,mission_id TEXT NOT NULL,updated TEXT NOT NULL,PRIMARY KEY(scope,session_id),FOREIGN KEY(mission_id,scope) REFERENCES missions(id,scope));
+      PRAGMA user_version=8;`);
     });
   }
   private open(scope: string) {
@@ -436,8 +440,26 @@ export class PlatformStore {
   setReportGuard(guard: (scope: string, missionId: string) => void) {
     this.reportGuard = guard;
   }
-  active(scope: string): Mission | undefined {
+  bindSessionMission(scope: string, sessionId: string, missionId: string): void {
     this.open(scope);
+    identifier(sessionId);
+    this.mission(scope, missionId);
+    this.db
+      .prepare(
+        "INSERT INTO session_missions(scope,session_id,mission_id,updated) VALUES(?,?,?,?) ON CONFLICT(scope,session_id) DO UPDATE SET mission_id=excluded.mission_id,updated=excluded.updated",
+      )
+      .run(scope, sessionId, missionId, now());
+  }
+  active(scope: string, sessionId?: string): Mission | undefined {
+    this.open(scope);
+    if (typeof sessionId === "string" && sessionId.trim()) {
+      const bound = this.db
+        .prepare(
+          "SELECT mission_id FROM session_missions WHERE scope=? AND session_id=?",
+        )
+        .get(scope, sessionId.trim());
+      if (bound) return this.mission(scope, String(bound.mission_id));
+    }
     const row = this.db
       .prepare("SELECT id FROM active_missions WHERE scope=?")
       .get(scope);

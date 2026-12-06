@@ -13,6 +13,39 @@ import {
 } from "./types";
 import { assertLearningText, hash } from "./util";
 
+const SKILL_LOCK_STALE_MS = 30_000;
+const SKILL_LOCK_RETRY_MS = [15, 25, 40, 60] as const;
+const SKILL_WAIT_SIGNAL = new Int32Array(new SharedArrayBuffer(4));
+
+const skillPidAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+};
+
+const isStaleSkillLock = (lock: string, stat: fs.Stats): boolean => {
+  if (Date.now() - stat.mtimeMs > SKILL_LOCK_STALE_MS) return true;
+  try {
+    const raw = fs.readFileSync(lock, "utf8").trim();
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (
+      typeof parsed?.pid === "number" &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      parsed.pid !== process.pid &&
+      !skillPidAlive(parsed.pid)
+    )
+      return true;
+  } catch {
+    /* Unreadable or partial lock relies on mtime staleness threshold. */
+  }
+  return false;
+};
+
 const CATEGORIES: readonly LearningCategory[] = [
   "false-positive-patterns",
   "tool-usage-patterns",
@@ -1048,33 +1081,101 @@ export class SkillUpdater {
       );
     return content;
   }
+  private acquireLock(lock: string): number {
+    for (let attempt = 0; attempt <= SKILL_LOCK_RETRY_MS.length; attempt += 1) {
+      this.ownedStat(lock);
+      try {
+        return fs.openSync(
+          lock,
+          fs.constants.O_WRONLY |
+            fs.constants.O_CREAT |
+            fs.constants.O_EXCL |
+            (fs.constants.O_NOFOLLOW ?? 0),
+          0o600,
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const stat = fs.lstatSync(lock, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink())
+        throw new Error(
+          "Symlink or special path is not allowed in learned skills",
+        );
+      if (stat && isStaleSkillLock(lock, stat)) {
+        const recovery = `${lock}.recover`;
+        this.ownedStat(recovery);
+        let recFd: number | undefined;
+        try {
+          recFd = fs.openSync(
+            recovery,
+            fs.constants.O_WRONLY |
+              fs.constants.O_CREAT |
+              fs.constants.O_EXCL |
+              (fs.constants.O_NOFOLLOW ?? 0),
+            0o600,
+          );
+          const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+          if (
+            current &&
+            !current.isSymbolicLink() &&
+            current.dev === stat.dev &&
+            current.ino === stat.ino &&
+            current.mtimeMs === stat.mtimeMs &&
+            isStaleSkillLock(lock, current)
+          )
+            fs.unlinkSync(lock);
+        } catch {
+          /* Another worker is already recovering or owns the lock. */
+        } finally {
+          if (recFd !== undefined) {
+            fs.closeSync(recFd);
+            try {
+              fs.unlinkSync(recovery);
+            } catch {
+              /* already removed */
+            }
+          }
+        }
+        try {
+          this.ownedStat(lock);
+          return fs.openSync(
+            lock,
+            fs.constants.O_WRONLY |
+              fs.constants.O_CREAT |
+              fs.constants.O_EXCL |
+              (fs.constants.O_NOFOLLOW ?? 0),
+            0o600,
+          );
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        }
+      }
+      if (attempt < SKILL_LOCK_RETRY_MS.length) {
+        Atomics.wait(SKILL_WAIT_SIGNAL, 0, 0, SKILL_LOCK_RETRY_MS[attempt]);
+      }
+    }
+    throw new Error("Concurrent skill update; retry from the current state");
+  }
   private withLock<T>(fn: () => T): T {
     this.createDirectory(this.root);
     const lock = path.join(this.root, ".lock");
-    this.ownedStat(lock);
-    let fd: number;
+    const fd = this.acquireLock(lock);
     try {
-      fd = fs.openSync(
-        lock,
-        fs.constants.O_WRONLY |
-          fs.constants.O_CREAT |
-          fs.constants.O_EXCL |
-          (fs.constants.O_NOFOLLOW ?? 0),
-        0o600,
+      fs.writeSync(
+        fd,
+        JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
       );
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST")
-        throw new Error("Concurrent skill update; retry from the current state");
-      throw error;
-    }
-    try {
       return fn();
     } finally {
+      const held = fs.fstatSync(fd);
       fs.closeSync(fd);
-      try {
-        fs.unlinkSync(lock);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const onDisk = fs.lstatSync(lock, { throwIfNoEntry: false });
+      if (onDisk && onDisk.dev === held.dev && onDisk.ino === held.ino) {
+        try {
+          fs.unlinkSync(lock);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
       }
     }
   }

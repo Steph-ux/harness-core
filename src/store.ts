@@ -782,6 +782,50 @@ export class KnowledgeStore implements StorePort {
         timestamp: String(row.timestamp),
       }));
   }
+  capturesForObservations(
+    scope: string,
+    observationIds: string[],
+  ): Record<string, unknown>[] {
+    this.open();
+    scopeCheck(scope);
+    const ids = [
+      ...new Set(
+        (Array.isArray(observationIds) ? observationIds : [])
+          .filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+      ),
+    ].slice(0, 200);
+    if (!ids.length) return [];
+    const placeholders = ids.map(() => "?").join(",");
+    const out: Record<string, unknown>[] = [];
+    for (const row of this.db
+      .prepare(
+        `SELECT detail FROM audit_log WHERE scope=? AND event='capture' AND json_valid(detail)=1 AND json_extract(detail,'$.observationId') IN (${placeholders}) ORDER BY id DESC`,
+      )
+      .all(scope, ...ids)) {
+      try {
+        const parsed = JSON.parse(String(row.detail));
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed))
+          out.push(parsed as Record<string, unknown>);
+      } catch {
+        /* ignore malformed audit entry */
+      }
+    }
+    return out;
+  }
+  loadedSkillsForSession(scope: string, sessionId: string): string[] {
+    this.open();
+    scopeCheck(scope);
+    idCheck(sessionId);
+    const out: string[] = [];
+    for (const row of this.db
+      .prepare(
+        "SELECT DISTINCT json_extract(detail,'$.name') AS name FROM audit_log WHERE scope=? AND event='skill.loaded' AND json_valid(detail)=1 AND json_extract(detail,'$.sessionID')=?",
+      )
+      .all(scope, sessionId)) {
+      if (typeof row.name === "string" && row.name) out.push(row.name);
+    }
+    return out;
+  }
   knowledgeCounts(scope: string): { active: number; pending: number } {
     this.open();
     scopeCheck(scope);

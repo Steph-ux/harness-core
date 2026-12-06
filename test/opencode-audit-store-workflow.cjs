@@ -286,7 +286,7 @@ module.exports = async ({ assert, jiti, modules }) => {
       ),
     );
     const pInspect = new DatabaseSync(pDbPath);
-    assert.equal(pInspect.prepare("PRAGMA user_version").get().user_version, 7);
+    assert.equal(pInspect.prepare("PRAGMA user_version").get().user_version, 8);
     pInspect.close();
 
     const platform = new PlatformStore(pDbPath, pkStore);

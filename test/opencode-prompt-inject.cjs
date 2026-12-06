@@ -91,9 +91,14 @@ module.exports = async ({ assert, jiti }) => {
     "proxy tool window mentioning firefox in document title is not a browser window",
   );
   assert.equal(
-    isPocEvidence({ path: "pocs/xss.py" }, "wrote"),
+    isPocEvidence({ path: "pocs/xss.py" }, "wrote", "write"),
+    false,
+    "writing a PoC script without executing it does not satisfy the PoC gate",
+  );
+  assert.equal(
+    isPocEvidence({ command: "python3 pocs/xss.py" }, "ran", "shell"),
     true,
-    "a write under pocs/ is a PoC",
+    "executing a relative script under pocs/ is a PoC",
   );
   assert.equal(
     isPocEvidence({ command: "python3 /home/moon/mission/pocs/sqli.py" }, "ok", "cyber_process"),
@@ -107,8 +112,13 @@ module.exports = async ({ assert, jiti }) => {
   );
   assert.equal(
     isPocEvidence({ path: "C:\\lab\\pocs\\sqli.py" }, "wrote", "write_file"),
+    false,
+    "a Windows write_file without execution does not satisfy the PoC gate",
+  );
+  assert.equal(
+    isPocEvidence({ code: "await tools.cyber_process({argv:['python3','pocs/sqli.py']})" }, "ok", "execute"),
     true,
-    "a Windows path write under pocs\\ is a PoC",
+    "execute running a pocs/ script counts as a PoC",
   );
   assert.equal(
     isPocEvidence({ command: "ls pocs/" }, "pocs/xss.py", "cyber_process"),
@@ -179,6 +189,24 @@ module.exports = async ({ assert, jiti }) => {
     }).join(" "),
     /pocs\//,
     "read_file on a PoC script does not satisfy proofGaps",
+  );
+  assert.match(
+    proofGaps({
+      skills: ["harness-xss"],
+      evidence: [
+        ...evidence,
+        {
+          id: "obs-write-poc",
+          tool: "write",
+          success: true,
+          input: { path: "pocs/xss.py" },
+          output: "wrote",
+        },
+      ],
+      captures: [{ observationId: "obs-r" }],
+    }).join(" "),
+    /pocs\//,
+    "write without execution does not satisfy proofGaps",
   );
   assert.deepEqual(
     proofGaps({

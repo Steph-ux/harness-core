@@ -432,6 +432,44 @@ module.exports = async ({ assert, jiti }) => {
       const webTree = tasks.tree(scope, createdWeb.id);
       assert.equal(webTree[0].title, "Web and API deep engagement coverage");
       assert.equal(webTree[0].children.length, 15, "Web target auto-seeds all 15 web/API branches");
+
+      // Cross-mission isolation on task mutations, dependencies, and concurrent sessions
+      const adTaskId = adTree[0].children[0].id;
+      const webContext = { ...context, sessionID: "ses_web_tab" };
+      const adContext = { ...context, sessionID: "ses_ad_tab" };
+      // Bind AD and Web missions to two separate concurrent sessions in the same scope
+      await missionTool.execute({ action: "resume", id: createdAd.id }, adContext);
+      await missionTool.execute({ action: "resume", id: createdWeb.id }, webContext);
+      assert.equal(platform.active(scope, "ses_ad_tab").id, createdAd.id, "session A stays bound to AD mission");
+      assert.equal(platform.active(scope, "ses_web_tab").id, createdWeb.id, "session B stays bound to Web mission");
+      const adList = JSON.parse((await tool.execute({ action: "list" }, adContext)).content);
+      assert.ok(adList.tasks.some((t) => t.id === adTaskId), "session A sees AD mission tasks despite session B switching");
+
+      await assert.rejects(
+        () => tool.execute({ action: "complete", id: adTaskId, evidence: [proof.id] }, webContext),
+        /different mission/,
+        "cannot complete Mission A task while bound to Mission B",
+      );
+      await assert.rejects(
+        () => tool.execute({ action: "start", id: adTaskId }, webContext),
+        /different mission/,
+        "cannot start Mission A task while bound to Mission B",
+      );
+      await assert.rejects(
+        () => tool.execute({ action: "block", id: adTaskId, reason: "cross" }, webContext),
+        /different mission/,
+        "cannot block Mission A task while bound to Mission B",
+      );
+      await assert.rejects(
+        () => tool.execute({ action: "remove", id: adTaskId }, webContext),
+        /different mission/,
+        "cannot remove Mission A task while bound to Mission B",
+      );
+      assert.throws(
+        () => tasks.add(scope, { title: "Cross dep", dependsOn: [adTaskId], missionId: createdWeb.id }),
+        /different mission/,
+        "cannot depend on a task from another mission",
+      );
     } finally {
       if (typeof unload === "function") unload();
     }
