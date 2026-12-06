@@ -2255,9 +2255,9 @@ export default {
             },
             profile: {
               type: "string",
-              enum: [...Object.keys(COVERAGE_PROFILES), "none"],
+              enum: [...Object.keys(COVERAGE_PROFILES), "auto", "none"],
               description:
-                "Coverage tree profile auto-seeded on create (auto-detected from title/boundaries: web, ad, mobile, cloud, binary, harness, or deep; pass none to skip).",
+                "Optional coverage template to seed on create (none by default so the agent builds the tree organically from real targets; pass auto or an explicit profile name such as web, ad, mobile, cloud, binary, harness, or deep to opt in).",
             },
           },
           required: ["action"],
@@ -2280,10 +2280,12 @@ export default {
             if (typeof context?.sessionID === "string" && context.sessionID.trim()) {
               platform.bindSessionMission(scope, context.sessionID, createdMission.id);
             }
+            const requestedProfile =
+              input.profile === undefined ? "none" : String(input.profile);
             const chosenProfile =
-              input.profile === undefined
+              requestedProfile === "auto"
                 ? detectCoverageProfile(input.title, input.boundaries)
-                : String(input.profile);
+                : requestedProfile;
             if (chosenProfile !== "none") {
               seedCoverageProfile(
                 { taskStore, platform, coverageProfile, coverageContract },

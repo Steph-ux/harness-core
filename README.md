@@ -148,12 +148,14 @@ person, or an outliner such as CherryTree, can read: the target, its branches,
 what is closed with its observations, and what is blocked with its reason.
 `assets` seeds one branch per known entity, with the steps its kind needs: a host
 gets surface, DNS, TLS, HTTP, ports then validation; an account gets OSINT,
-repositories, secrets then validation. Creating a mission also auto-seeds
-target-adaptive deep coverage profiles (`deep`, `mobile`, `cloud`, `harness`,
-`gaps`), while the investigation arbiter emits stagnation/coverage directives
-and the Counter-Logic Gauntlet until every declared surface is addressed or
-explicitly blocked. A branch closes only after its sub-steps, so a target list
-becomes a checklist instead of a paragraph.
+repositories, secrets then validation. Missions start with an empty, organic
+Coverage Tree that the agent builds from real discovered targets (`cyber_tasks add`
+and `assets`), while optional checklist templates (`profile: "auto" | "web" | "ad" | "deep" | ...`
+on mission creation or `cyber_tasks action="coverage"`) remain opt-in. The
+investigation arbiter still emits stagnation/coverage directives and the
+Counter-Logic Gauntlet until every declared surface is addressed or explicitly
+blocked. A branch closes only after its sub-steps, so a target list becomes a
+checklist instead of a paragraph.
 
 ## Platforms and portability
 

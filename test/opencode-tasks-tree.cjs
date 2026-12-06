@@ -433,8 +433,23 @@ module.exports = async ({ assert, jiti }) => {
         "TaskStore recovers from stale dead-PID .lock.recover sentinel",
       );
 
-      // cyber_mission action=create auto-seeds deep (18 branches) and syncs couverture.md + couverture.ctd immediately
+      // cyber_mission action=create defaults to an empty organic tree; profile="auto" opts into target-adaptive seeding
       const missionTool = fixture.tools.get("cyber_mission");
+      const engEmptyDefault = path.join(workspace, "eng-organic-default");
+      const createdDefault = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Organic Target",
+          boundaries: "organic.test only",
+          root: engEmptyDefault,
+        }, context)).content,
+      );
+      assert.equal(
+        tasks.list(scope, createdDefault.id).length,
+        0,
+        "mission create starts with an empty organic Coverage Tree by default",
+      );
+
       const engAuto = path.join(workspace, "eng-auto-deep");
       const createdAuto = JSON.parse(
         (await missionTool.execute({
@@ -442,14 +457,15 @@ module.exports = async ({ assert, jiti }) => {
           title: "Auto Deep Target",
           boundaries: "auto-deep.test only",
           root: engAuto,
+          profile: "auto",
         }, context)).content,
       );
       const autoTree = tasks.tree(scope, createdAuto.id);
-      assert.equal(autoTree.length, 1, "auto-seeded mission creates one deep root");
+      assert.equal(autoTree.length, 1, "profile=auto creates one deep root");
       assert.equal(autoTree[0].title, "Full-spectrum deep engagement coverage");
-      assert.equal(autoTree[0].children.length, 18, "auto-seeded mission includes all 18 deep branches");
-      assert.ok(fs.existsSync(path.join(engAuto, "couverture.md")), "mission create auto-writes couverture.md");
-      assert.ok(fs.existsSync(path.join(engAuto, "couverture.ctd")), "mission create auto-writes couverture.ctd");
+      assert.equal(autoTree[0].children.length, 18, "profile=auto includes all 18 deep branches");
+      assert.ok(fs.existsSync(path.join(engAuto, "couverture.md")), "profile=auto writes couverture.md");
+      assert.ok(fs.existsSync(path.join(engAuto, "couverture.ctd")), "profile=auto writes couverture.ctd");
 
       const engNone = path.join(workspace, "eng-no-seed");
       const createdNone = JSON.parse(
@@ -461,9 +477,9 @@ module.exports = async ({ assert, jiti }) => {
           profile: "none",
         }, context)).content,
       );
-      assert.equal(tasks.list(scope, createdNone.id).length, 0, "profile=none skips auto-seeding");
+      assert.equal(tasks.list(scope, createdNone.id).length, 0, "profile=none skips seeding");
 
-      // Auto-detection picks tailored profiles (`ad`, `web`) based on target boundaries
+      // Explicit profile=auto picks tailored profiles (`ad`, `web`) based on target boundaries
       const engAd = path.join(workspace, "eng-ad");
       const createdAd = JSON.parse(
         (await missionTool.execute({
@@ -471,11 +487,12 @@ module.exports = async ({ assert, jiti }) => {
           title: "Corp AD Audit",
           boundaries: "Active Directory internal network, Kerberos & ADCS",
           root: engAd,
+          profile: "auto",
         }, context)).content,
       );
       const adTree = tasks.tree(scope, createdAd.id);
       assert.equal(adTree[0].title, "Active Directory and internal network deep coverage");
-      assert.equal(adTree[0].children.length, 14, "AD target auto-seeds all 14 AD branches");
+      assert.equal(adTree[0].children.length, 14, "AD target with profile=auto seeds all 14 AD branches");
 
       const engWeb = path.join(workspace, "eng-web");
       const createdWeb = JSON.parse(
@@ -484,11 +501,12 @@ module.exports = async ({ assert, jiti }) => {
           title: "SaaS Portal",
           boundaries: "https://app.example.test et *.example.test",
           root: engWeb,
+          profile: "auto",
         }, context)).content,
       );
       const webTree = tasks.tree(scope, createdWeb.id);
       assert.equal(webTree[0].title, "Web and API deep engagement coverage");
-      assert.equal(webTree[0].children.length, 15, "Web target auto-seeds all 15 web/API branches");
+      assert.equal(webTree[0].children.length, 15, "Web target with profile=auto seeds all 15 web/API branches");
 
       // Cross-mission isolation on task mutations, dependencies, and concurrent sessions
       const adTaskId = adTree[0].children[0].id;

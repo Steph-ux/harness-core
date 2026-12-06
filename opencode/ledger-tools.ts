@@ -118,7 +118,7 @@ export function addLedgerTools(editor: any, s: any) {
   editor.add({
     name: "cyber_tasks",
     description:
-      "Maintain the mission-isolated hierarchical engagement task tree (CherryTree-style coverage map auto-synced to couverture.md and couverture.ctd). Seed branches with action=assets (from entities) or action=coverage, nest sub-steps with action=add + parent, read with tree/markdown, close leaves only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md + couverture.ctd.",
+      "Maintain the mission-isolated hierarchical engagement task tree (CherryTree-style coverage map auto-synced to couverture.md and couverture.ctd). Build the tree organically from real discovered targets using action=add (+ parent) and action=assets (from discovered entities), read with tree/markdown, advance tasks with start, complete only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md + couverture.ctd. action=coverage optionally seeds a generic checklist template when requested.",
     input: {
       type: "object",
       properties: {
