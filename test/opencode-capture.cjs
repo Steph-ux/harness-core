@@ -57,6 +57,12 @@ module.exports = async ({ assert, jiti, skip }) => {
     /No window carries that title/,
     "a window that is not there is refused",
   );
+  const { commandArguments } = jiti(path.join(CORE, "opencode", "display.ts"));
+  assert.throws(
+    () => commandArguments(["curl", "-w", "line1\nline2"]),
+    /newline/,
+    "commandArguments names newline rejection explicitly",
+  );
   assert.throws(
     () => selectWindow(windows, "Terminal"),
     /Several windows carry that title/,
@@ -343,6 +349,71 @@ module.exports = async ({ assert, jiti, skip }) => {
     shot.path.startsWith(path.join(engagement, "preuves", "captures")),
     "the capture stays in the engagement that owns it",
   );
+
+  // Regression: bounded waitMs on cyber_process action=read removes the run->read race in execute,
+  // and cyber_capture action=evidence on a running process explains liveStatus + waitMs.
+  await assert.rejects(
+    () => command({ action: "read", id: ran.id, waitMs: -1 }),
+    /Invalid waitMs/,
+  );
+  await assert.rejects(
+    () => command({ action: "read", id: ran.id, waitMs: 30001 }),
+    /Invalid waitMs/,
+  );
+  const delayed = JSON.parse(
+    (
+      await command({
+        action: "run",
+        argv: [process.execPath, "-e", 'setTimeout(() => console.log("waitms-ok"), 250)'],
+        timeout: 10,
+      })
+    ).content,
+  );
+  const waitedRead = JSON.parse(
+    (
+      await fixture.tools
+        .get("cyber_process")
+        .execute({ action: "read", id: delayed.id, waitMs: 5000 }, { ...readContext, id: "call-read-wait" })
+    ).content,
+  );
+  assert.equal(waitedRead.status, "succeeded", "waitMs waits cleanly for short process completion");
+  assert.match(waitedRead.trace, /waitms-ok/);
+
+  const stillRunning = JSON.parse(
+    (
+      await command({
+        action: "run",
+        argv: [process.execPath, "-e", 'setTimeout(() => console.log("slow"), 1500)'],
+        timeout: 10,
+      })
+    ).content,
+  );
+  const earlyRead = JSON.parse(
+    (
+      await fixture.tools
+        .get("cyber_process")
+        .execute({ action: "read", id: stillRunning.id }, { ...readContext, id: "call-read-early" })
+    ).content,
+  );
+  await fixture.hooks.get("execute.after")({
+    tool: "cyber_process",
+    sessionID: "ses_cap",
+    id: "call-read-early",
+    input: { action: "read", id: stillRunning.id },
+    status: "completed",
+    result: { content: JSON.stringify(earlyRead) },
+  });
+  await assert.rejects(
+    () =>
+      call({
+        action: "evidence",
+        processId: stillRunning.id,
+        observationId: earlyRead.observationId,
+      }),
+    /A capture requires a finished, verified trace.*currently running.*waitMs/,
+    "capture evidence on a running process guides caller to waitMs",
+  );
+  await command({ action: "stop", id: stillRunning.id });
   assert.equal(
     shot.path.startsWith(path.join(state, "captures")),
     false,

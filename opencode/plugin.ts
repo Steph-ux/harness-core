@@ -2895,7 +2895,7 @@ export default {
       editor.add({
         name: "cyber_process",
         description:
-          "Run a command the harness owns, or look at the ones it already owns. The whole output goes to a trace file, and the command is detached: it keeps running even if the session dies, and a later session can find it, read its trace and stop it.",
+          "Run a command the harness owns, or look at the ones it already owns. Every action=run call spawns a fresh detached process (no command deduplication); output goes to a verified trace file and survives session death. Use action=read with waitMs (0..30000) to wait cleanly for completion instead of polling with timers inside execute.",
         input: {
           type: "object",
           properties: {
@@ -2924,6 +2924,11 @@ export default {
               type: "number",
               description:
                 "How many lines of the trace to read, for action read.",
+            },
+            waitMs: {
+              type: "number",
+              description:
+                "Optional bounded wait in milliseconds (0..30000, default 0) for action read to poll until the process reaches a terminal state before verifying its trace. Use instead of timers/sleep inside execute.",
             },
           },
           required: ["action"],
@@ -2983,7 +2988,7 @@ export default {
               content: JSON.stringify({
                 ...publicProcess(stored),
                 trace: record.logPath,
-                note: "Launch is not proof of success. Read after termination to obtain the exit code and verified trace.",
+                note: "Launch is not proof of success. Call cyber_process action=read with id and waitMs (e.g. 25000) to wait for termination and obtain the exit code, verified trace, and observationId.",
               }),
               metadata: { evidenceSuccess: false },
             };
@@ -3015,6 +3020,31 @@ export default {
             };
           }
           const record = processes.get(scope, input.id);
+          const waitMs = input.waitMs === undefined ? 0 : Number(input.waitMs);
+          if (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > 30000)
+            throw new Error("Invalid waitMs (0..30000 milliseconds)");
+          if (waitMs > 0) {
+            const deadline = Date.now() + waitMs;
+            while (Date.now() < deadline) {
+              context.signal?.throwIfAborted();
+              if (processStatus(record) !== "running") break;
+              const step = Math.min(100, Math.max(10, deadline - Date.now()));
+              await new Promise<void>((resolve, reject) => {
+                const sig: AbortSignal | undefined = context.signal;
+                if (sig?.aborted)
+                  return reject(sig.reason ?? new Error("Aborted"));
+                const onAbort = () => {
+                  clearTimeout(timer);
+                  reject(sig?.reason ?? new Error("Aborted"));
+                };
+                const timer = setTimeout(() => {
+                  sig?.removeEventListener("abort", onAbort);
+                  resolve();
+                }, step);
+                sig?.addEventListener("abort", onAbort, { once: true });
+              });
+            }
+          }
           const proofSessionID = ensureSession(context.sessionID, scope);
           let outcome: ReturnType<typeof verifiedOutcome> | undefined;
           let integrityError: string | undefined;
@@ -3233,8 +3263,12 @@ export default {
                 `A capture requires an untampered verified trace (${error instanceof Error ? error.message : String(error)})`,
               );
             }
-            if (!outcome || outcome.status === "running")
-              throw new Error("A capture requires a finished, verified trace");
+            if (!outcome || outcome.status === "running") {
+              const liveStatus = processStatus(record);
+              throw new Error(
+                `A capture requires a finished, verified trace (process ${input.processId} is currently ${liveStatus}; call cyber_process action=read with waitMs until it finishes, then pass the new observationId)`,
+              );
+            }
             const name = captureName(
               input.observationId,
               `${input.label ?? "evidence"}-${randomUUID().slice(0, 8)}`,

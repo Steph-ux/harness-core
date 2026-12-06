@@ -225,18 +225,16 @@ export function captureBrowserIsolated(
 }
 
 export function commandArguments(value: unknown): string[] {
-  if (
-    !Array.isArray(value) ||
-    !value.length ||
-    value.length > 256 ||
-    value.some(
-      (part) =>
-        typeof part !== "string" ||
-        part.length > 32768 ||
-        /[\0\r\n]/.test(part),
-    )
-  )
+  if (!Array.isArray(value) || !value.length || value.length > 256)
     throw new Error("argv must contain 1..256 valid command arguments");
+  for (const part of value) {
+    if (typeof part !== "string" || part.length > 32768)
+      throw new Error("argv must contain 1..256 valid command arguments");
+    if (/[\0\r\n]/.test(part))
+      throw new Error(
+        "argv must contain 1..256 valid command arguments: elements cannot contain NUL or newline characters (pass literal \\\\n for curl -w)",
+      );
+  }
   return value;
 }
 
