@@ -282,7 +282,7 @@ export default {
     const { planIngest } = await import(
       path.join(coreRoot(), "src", "osint-ingest.ts")
     );
-    const { COVERAGE_PROFILES, coverageContract, coverageProfile } = await import(
+    const { COVERAGE_PROFILES, coverageContract, coverageProfile, detectCoverageProfile } = await import(
       path.join(coreRoot(), "src", "coverage-profiles.ts")
     );
     const { techniqueCard, techniqueCards, techniqueGaps } = await import(
@@ -2157,7 +2157,7 @@ export default {
               type: "string",
               enum: [...Object.keys(COVERAGE_PROFILES), "none"],
               description:
-                "Coverage tree profile auto-seeded on create (default: deep, 18 full-spectrum branches; pass none to skip).",
+                "Coverage tree profile auto-seeded on create (auto-detected from title/boundaries: web, ad, mobile, cloud, binary, harness, or deep; pass none to skip).",
             },
           },
           required: ["action"],
@@ -2178,7 +2178,9 @@ export default {
               input.root,
             );
             const chosenProfile =
-              input.profile === undefined ? "deep" : String(input.profile);
+              input.profile === undefined
+                ? detectCoverageProfile(input.title, input.boundaries)
+                : String(input.profile);
             if (chosenProfile !== "none") {
               seedCoverageProfile(
                 { taskStore, platform, coverageProfile, coverageContract },

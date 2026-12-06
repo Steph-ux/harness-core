@@ -101,6 +101,7 @@ export const HOST_METHODS = [
 /** The skills that travel with this repository. */
 export const SHIPPED_METHODS = [
   "capitaliser-cyber",
+  "counter-logic",
   "rapports-cyber",
 ] as const;
 
@@ -336,7 +337,7 @@ export const ROUTES: readonly Route[] = [
   {
     id: "logic",
     enforce: true,
-    skills: ["harness-business-logic", "harness-logic-cve"],
+    skills: ["harness-business-logic", "counter-logic", "harness-logic-cve"],
     tools: [
       "burpsuite_repeater_send_request",
       "burpsuite_intruder_start_attack",
@@ -358,10 +359,36 @@ export const ROUTES: readonly Route[] = [
       "remboursement",
       "panier",
       "paiement",
+      "counter-logic",
+      "race condition",
+      "toctou",
+      "idempotency",
+      "logique metier",
+      "double spend",
     ],
     hint: "Mutate one business field and show the server persisted the illegal state.",
     label: "business logic",
     chain: ["triage"],
+  },
+  {
+    id: "counter-logic",
+    skills: ["counter-logic"],
+    tools: ["cyber_investigation", "cyber_tasks"],
+    triggers: [
+      "counter-logic",
+      "counter logic",
+      "inversion",
+      "pre-mortem",
+      "2nd-order",
+      "cobra effect",
+      "adversarial reasoning",
+      "race condition",
+      "toctou",
+      "idempotency",
+    ],
+    hint: "Invert assumptions across all 4 pillars (Inversion, State/TOCTOU, Client Entropy, 2nd-Order Cobra Effects) before concluding.",
+    label: "counter-logic",
+    chain: ["logic", "triage"],
   },
   {
     id: "graphql",

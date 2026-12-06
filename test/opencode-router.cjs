@@ -85,6 +85,12 @@ module.exports = async ({ assert, jiti }) => {
   const osintRoute = routeFor("osint email and username investigation");
   assert.match(osintRoute.block, /maltego_osint_run_pipeline/, "OSINT route surfaces Maltego MCP");
   assert.ok(osintRoute.block.length <= 900, "OSINT matched route stays bounded");
+  const counterDirect = routeFor("audit counter-logic inversion pre-mortem");
+  assert.ok(counterDirect.ids.includes("counter-logic"), "counter-logic route triggers directly on inversion/pre-mortem");
+  assert.match(counterDirect.block, /counter-logic/, "direct matched block surfaces counter-logic skill");
+  const counterPaired = routeFor("test payment state machine TOCTOU race condition", 2);
+  assert.ok(counterPaired.ids.includes("logic"), "business logic route matches payment state machine");
+  assert.ok(counterPaired.skills.includes("counter-logic"), "paired business logic route includes counter-logic skill");
 
   // A short keyword must not fire inside a longer word.
   const capital = routeFor("the capital of the country is unknown");

@@ -405,6 +405,33 @@ module.exports = async ({ assert, jiti }) => {
         }, context)).content,
       );
       assert.equal(tasks.list(scope, createdNone.id).length, 0, "profile=none skips auto-seeding");
+
+      // Auto-detection picks tailored profiles (`ad`, `web`) based on target boundaries
+      const engAd = path.join(workspace, "eng-ad");
+      const createdAd = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Corp AD Audit",
+          boundaries: "Active Directory internal network, Kerberos & ADCS",
+          root: engAd,
+        }, context)).content,
+      );
+      const adTree = tasks.tree(scope, createdAd.id);
+      assert.equal(adTree[0].title, "Active Directory and internal network deep coverage");
+      assert.equal(adTree[0].children.length, 14, "AD target auto-seeds all 14 AD branches");
+
+      const engWeb = path.join(workspace, "eng-web");
+      const createdWeb = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "SaaS Portal",
+          boundaries: "https://app.example.test et *.example.test",
+          root: engWeb,
+        }, context)).content,
+      );
+      const webTree = tasks.tree(scope, createdWeb.id);
+      assert.equal(webTree[0].title, "Web and API deep engagement coverage");
+      assert.equal(webTree[0].children.length, 15, "Web target auto-seeds all 15 web/API branches");
     } finally {
       if (typeof unload === "function") unload();
     }

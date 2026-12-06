@@ -713,7 +713,7 @@ export interface GauntletContext {
 
 export function counterLogicGauntlet(ctx: GauntletContext): string {
   const lines: string[] = [
-    "COUNTER-LOGIC PROTOCOL — Apply to every action and result. Invert expectations.",
+    "COUNTER-LOGIC PROTOCOL (load skill: counter-logic) — Apply to every action and result. Invert expectations.",
     "PILLAR 1 — INVERSION: Unstated Trust (null/empty/delay/hostile?) | Happy-Path Deception (<200ms 200 OK?) | Out-of-Order (step 3 before 2 / webhook before commit?) | Infinite Resource (disk/RAM/rate limits).",
   ];
 
