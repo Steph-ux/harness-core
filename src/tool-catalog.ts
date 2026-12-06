@@ -148,6 +148,13 @@ export const TOOL_NOTES: Record<string, string> = {
   "impacket-psexec": "Execute commands over SMB using Impacket",
   "impacket-wmiexec": "Execute commands over WMI using Impacket",
   "impacket-smbclient": "Interactive SMB share client from Impacket",
+  kingfisher: "Secret scanner with optional read-only live provider validation",
+  sshamble: "SSH handshake, host-key blocklist and pre-auth bypass scanner",
+  baddns: "Dangling DNS and subdomain takeover analyzer",
+  fingerprintx: "Non-HTTP open-port service fingerprinting scanner",
+  aardwolf: "RDP client and unauthenticated login-screen screenshot tool",
+  garak: "LLM vulnerability scanner for prompt injection, encoding bypasses and leakage",
+  promptfoo: "LLM red-teaming and prompt-injection evaluation harness",
   secretsdump: "Dump Windows and Active Directory credential secrets",
   getuserspns: "Kerberoasting SPN ticket extraction",
   getnpusers: "AS-REP roasting user hash extraction",
@@ -198,8 +205,8 @@ const SECURITY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ["subdomain", "subdomains", "sous-domaine", "sous-domaines", "transparency", "subfinder", "amass", "dnsx", "assetfinder"],
   ["recon", "reconnaissance", "cartographie", "discovery", "enumeration", "surface", "bbot", "theharvester", "maltego", "mtgx", "osint", "transform"],
   ["osint", "maltego", "mtgx", "transform", "graph", "dns", "domain", "email", "entity"],
-  ["secret", "secrets", "credential", "credentials", "leak", "password", "hash", "gitleaks", "trufflehog", "hydra", "hashcat", "john"],
-  ["tls", "ssl", "cert", "certificate", "certificat", "cipher", "https", "openssl", "testssl", "sslscan", "sslyze", "tlsx"],
+  ["secret", "secrets", "credential", "credentials", "leak", "password", "hash", "gitleaks", "trufflehog", "kingfisher", "hydra", "hashcat", "john"],
+  ["tls", "ssl", "cert", "certificate", "certificat", "cipher", "https", "openssl", "testssl", "sslscan", "sslyze", "tlsx", "pqc", "sshamble"],
   ["container", "conteneur", "docker", "kubernetes", "k8s", "kube", "trivy", "grype", "syft", "kubectl"],
   ["reverse", "binary", "binaire", "firmware", "disassembly", "decompile", "ghidra", "radare2", "binwalk", "strings", "objdump", "checksec", "gdb"],
   ["fuzz", "fuzzer", "fuzzing", "brute", "bruteforce", "ffuf", "feroxbuster", "gobuster", "dirsearch", "wfuzz", "kiterunner", "intruder", "burpsuite"],
@@ -219,6 +226,7 @@ const SECURITY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ["deserialization", "ysoserial", "phpggc", "pickle"],
   ["smart", "contract", "solidity", "slither", "mythril", "ethereum"],
   ["forensic", "forensics", "volatility", "autopsy", "carving", "foremost", "yara"],
+  ["llm", "garak", "promptfoo", "ollama", "rag", "jailbreak", "guardrail"],
 ];
 
 export function expandSecurityTerms(tokens: Iterable<string>): Set<string> {

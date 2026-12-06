@@ -40,6 +40,16 @@ module.exports = async ({ assert, jiti }) => {
     jwt.required.includes("harness-jwt"),
     "the token row carries the evidence format: its skill must be loaded",
   );
+
+  // LLM / prompt injection routes match both inference servers and RAG targets without stealing mcp plugin config.
+  const ollamaRoute = routeFor("test ollama llama3.2:3b prompt injection");
+  assert.ok(ollamaRoute.ids.includes("llm"), "ollama prompt injection routes to llm");
+  assert.ok(ollamaRoute.skills.includes("harness-llm-security"));
+  const ragRoute = routeFor("audit rag indirect prompt injection and guardrail");
+  assert.ok(ragRoute.ids.includes("llm"), "rag indirect prompt injection routes to llm");
+  const mcpCfgRoute = routeFor("configure mcp plugin and agent config");
+  assert.ok(mcpCfgRoute.ids.includes("opencode"), "mcp plugin config still routes to opencode");
+  assert.ok(!mcpCfgRoute.ids.includes("llm"), "bare mcp plugin config does not trigger llm");
   assert.deepEqual(
     routeFor("map the attack surface of the domain, subdomain first").required,
     [],

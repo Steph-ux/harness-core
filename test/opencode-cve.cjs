@@ -133,6 +133,12 @@ module.exports = async ({ assert, jiti }) => {
     queryNvd,
     querySearchsploit,
     multiSourceLookup,
+    classifyCveScope,
+    detectDistroBackport,
+    classifyCvePriority,
+    queryCisaKev,
+    queryFirstEpss,
+    enrichCveResults,
   } = jiti(path.join(CORE, "src", "cve-sources.ts"));
   assert.equal(categorizeTech("Apache 2.4.49"), "service", "apache is a service");
   assert.equal(categorizeTech("OpenSSH 8.2"), "service", "openssh is a service");
@@ -197,6 +203,34 @@ module.exports = async ({ assert, jiti }) => {
     "CVSS:2.0 5",
   );
   assert.equal(nvdSeverity({ cve: { id: "CVE-5" } }), null);
+
+  // Scope, backport detection, and priority classification
+  assert.equal(classifyCveScope("CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"), "local_only");
+  assert.equal(classifyCveScope("CVSS:3.1/AV:P/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), "local_only");
+  assert.equal(classifyCveScope("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), "external");
+  assert.equal(classifyCveScope("CVSS:3.1/AV:A/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), "external");
+  assert.equal(
+    classifyCveScope(null, "In the Linux kernel, the following vulnerability has been resolved: net: fix leak"),
+    "local_only",
+  );
+  assert.equal(
+    classifyCveScope(null, "Allows a local attacker to achieve local privilege escalation"),
+    "local_only",
+  );
+  assert.equal(
+    classifyCveScope(null, "Remote unauthenticated attackers can exploit local privilege escalation"),
+    "unclear",
+  );
+  assert.match(String(detectDistroBackport("OpenSSH", "8.2p1 Ubuntu-4ubuntu0.5")), /backported/i);
+  assert.match(String(detectDistroBackport("nginx", "1.18.0")), /backported/i);
+  assert.equal(detectDistroBackport("npm:lodash", "4.17.20"), null);
+  assert.equal(detectDistroBackport("keycloak"), null);
+  assert.equal(classifyCvePriority({ attackScope: "local_only", kev: true }), "local-only");
+  assert.equal(classifyCvePriority({ attackScope: "external", kev: true }), "hot");
+  assert.equal(classifyCvePriority({ attackScope: "external", hasPublicExploit: true }), "hot");
+  assert.equal(classifyCvePriority({ attackScope: "external", epss: 0.25 }), "elevated");
+  assert.equal(classifyCvePriority({ attackScope: "external", severity: "CVSS:3.1 8.8 HIGH" }), "elevated");
+  assert.equal(classifyCvePriority({ attackScope: "external", severity: "CVSS:3.1 5.3 MEDIUM" }), "standard");
 
   // Mocked queryNvd & multiSourceLookup tests
   const savedNvdKey = process.env.NVD_API_KEY;
@@ -553,6 +587,110 @@ module.exports = async ({ assert, jiti }) => {
       assert.equal(pkgLookup.results[0].source, "searchsploit");
     } finally {
       msFetch.mock.restore();
+    }
+
+    // CISA KEV cache + FIRST EPSS + enrichCveResults + enriched multiSourceLookup
+    const enrichDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-kev-cache-"));
+    const kevCacheFile = path.join(enrichDir, "cisa-kev.json");
+    let kevCalls = 0;
+    const intelFetch = mock.method(globalThis, "fetch", async (url, init) => {
+      const u = String(url);
+      assert.equal(init.redirect, "error");
+      if (u.includes("known_exploited_vulnerabilities.json")) {
+        kevCalls++;
+        return new Response(
+          JSON.stringify({
+            vulnerabilities: [
+              { cveID: "CVE-2024-1111", dateAdded: "2024-01-01", dueDate: "2024-01-22", knownRansomwareCampaignUse: "Known" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("api.first.org/data/v1/epss")) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              { cve: "CVE-2024-1111", epss: "0.91", percentile: "0.99" },
+              { cve: "CVE-2024-2222", epss: "0.35", percentile: "0.85" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (u.includes("services.nvd.nist.gov")) {
+        return new Response(
+          JSON.stringify({
+            vulnerabilities: [
+              {
+                cve: {
+                  id: "CVE-2024-3333",
+                  descriptions: [{ lang: "en", value: "Local issue" }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 7.8, baseSeverity: "HIGH", vectorString: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H" } }] },
+                },
+              },
+              {
+                cve: {
+                  id: "CVE-2024-2222",
+                  descriptions: [{ lang: "en", value: "Remote issue" }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 5.5, baseSeverity: "MEDIUM", vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N" } }] },
+                },
+              },
+              {
+                cve: {
+                  id: "CVE-2024-1111",
+                  descriptions: [{ lang: "en", value: "KEV remote issue" }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 7.5, baseSeverity: "HIGH", vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" } }] },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("not found", { status: 404 });
+    });
+    try {
+      const kev1 = await queryCisaKev({ cachePath: kevCacheFile });
+      assert.equal(kevCalls, 1);
+      assert.equal(kev1.cached, false);
+      assert.equal(kev1.entries.get("CVE-2024-1111")?.ransomware, true);
+      const kev2 = await queryCisaKev({ cachePath: kevCacheFile });
+      assert.equal(kevCalls, 1, "KEV uses warm disk cache within TTL");
+      assert.equal(kev2.cached, true);
+
+      const epssRes = await queryFirstEpss(["cve-2024-1111", "CVE-2024-2222", "not-a-cve"]);
+      assert.equal(epssRes.scores.get("CVE-2024-1111")?.epss, 0.91);
+
+      const enriched = await multiSourceLookup("OpenSSH", "8.2p1 Ubuntu-4ubuntu0.5", {
+        enrich: true,
+        filterLocalOnly: true,
+        kevCachePath: kevCacheFile,
+      });
+      assert.ok(enriched.warnings?.length === 1 && /backported/i.test(enriched.warnings[0]));
+      assert.ok(enriched.sources.includes("cisa-kev"));
+      assert.ok(enriched.sources.includes("first-epss"));
+      assert.ok(!enriched.results.some((r) => r.id === "CVE-2024-3333"), "filterLocalOnly omits AV:L CVE");
+      assert.equal(enriched.results[0].id, "CVE-2024-1111", "KEV/hot CVE ranks first");
+      assert.equal(enriched.results[0].priority, "hot");
+      assert.equal(enriched.results[0].kev, true);
+
+      const offlineErr = await enrichCveResults(
+        [{ id: "CVE-2024-4444", source: "nvd", summary: "Remote bug", severity: "CVSS:3.1 6.5 MEDIUM", aliases: [], fixed: [], vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N" }],
+        { skipNetwork: true },
+      );
+      assert.equal(offlineErr.results[0].attackScope, "external");
+      assert.equal(offlineErr.results[0].priority, "standard");
+
+      // Invalid KEV payload rejected
+      intelFetch.mock.mockImplementation(async () =>
+        new Response(JSON.stringify({ vulnerabilities: [{ cve: { id: "CVE-1" } }] }), { status: 200 }),
+      );
+      const badKev = await queryCisaKev({ cachePath: path.join(enrichDir, "bad-kev.json") });
+      assert.equal(badKev.error, "invalid-kev-payload");
+    } finally {
+      intelFetch.mock.restore();
+      fs.rmSync(enrichDir, { recursive: true, force: true });
     }
   } finally {
     execution.mock.restore();

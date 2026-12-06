@@ -127,7 +127,26 @@ cyber_process argv=["grep","-rnE","BEGIN (RSA |EC )?PRIVATE KEY|-----BEGIN PRIVA
 
 Private keys in source/config/error responses = key exposure candidate.
 
-### 7. Negative controls
+### 7. Post-Quantum Crypto Readiness (PQC) & SSH KEX
+
+Measure which key-exchange group an internet-facing TLS terminator selects for a modern browser client (support alone is not enough; check actual selection):
+
+```
+cyber_process argv=["openssl","s_client","-brief","-connect","<host>:443","-servername","<host>","-groups","X25519MLKEM768:X25519:secp256r1:secp384r1"]
+```
+
+For SSH services, inspect KEXINIT algorithms, weak `ssh-rsa`/`group1-sha1` offerings, known-bad host keys, and pre-auth behaviors:
+
+```
+cyber_process argv=["sshamble","scan","-p","22","<host>"]
+```
+
+Classify each audited endpoint into 3 deterministic tiers:
+- **Broken today**: TLS 1.0/1.1, SSLv3, RC4/3DES/NULL/EXPORT, RSA < 2048, SHA-1/MD5 certs, SSH `diffie-hellman-group*-sha1` / `ssh-rsa`.
+- **Classical only** (planning risk, internet-facing terminators only; NIST IR 8547 2030/2035 horizon): TLS/SSH selects classical X25519/ECDHE only without ML-KEM hybrid. Never raise as urgent or on internal-only hosts.
+- **Post-quantum ready**: TLS negotiates `X25519MLKEM768` / `SecP256r1MLKEM768`, or SSH offers `mlkem768x25519-sha256` / `sntrup761x25519-sha512`.
+
+### 8. Negative controls
 
 ```
 cyber_process argv=["openssl","s_client","-connect","<host>:443","-servername","<host>","-tls1_3","-cipher","TLS_AES_256_GCM_SHA384"]
@@ -164,8 +183,9 @@ Keep testssl-json, each protocol probe, certificate details, HSTS check, HTTP do
 | JWT `alg: none` accepted | 200 on protected endpoint | algorithm confusion candidate |
 | Private key in source | grep match on BEGIN PRIVATE KEY | key exposure candidate |
 | All TLS 1.3 + ECDHE + AES-256 | testssl clean report | properly configured |
+| PQC key-exchange probe (`-groups X25519MLKEM768:...`) | negotiates `X25519MLKEM768` | post-quantum ready (negative control for classical-only) |
 
-An old TLS version alone is a finding. AES-128 vs AES-256 is informational. testssl.sh JSON is the primary evidence artifact.
+An old TLS version alone is a finding. AES-128 vs AES-256 is informational. Classical-only key exchange on internet-facing terminators is a low/informational PQC readiness planning note (2030/2035 horizon). testssl.sh JSON is the primary evidence artifact.
 
 ## Done
 

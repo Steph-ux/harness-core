@@ -18,10 +18,11 @@ Every command goes through `cyber_process` with `argv`. Do not build a shell str
 ```
 cyber_process argv=["gitleaks","detect","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
 cyber_process argv=["trufflehog","filesystem","<synthetic-fixture-dir>","--json","--no-verification"]
+cyber_process argv=["kingfisher","scan","<evidence-dir>","--no-validate","--format","json"]
 ```
 
-TruffleHog JSON can contain raw secrets: the example is for synthetic fixtures only.
-For real files use a reviewed adapter that redacts before durable process tracing;
+Default to `--no-validate` on `kingfisher` so scanning never contacts external providers implicitly; enable read-only validation only when explicitly operator-approved in scope, and never let raw secret values enter the ledger, findings, or logs.
+TruffleHog/Kingfisher JSON can contain raw secrets: scan synthetic fixtures first or pass through a reviewed redacting adapter before durable tracing;
 if unavailable, mark that engine not-tested. Keep scanner outputs outside scan inputs.
 No shell `>`. Compute fingerprints locally through a protected redactor, never by printing values.
 

@@ -28,7 +28,8 @@
     "./techniques": "./src/techniques.ts",
     "./coverage-profiles": "./src/coverage-profiles.ts",
     "./investigation": "./src/investigation.ts",
-    "./cve-sources": "./src/cve-sources.ts"
+    "./cve-sources": "./src/cve-sources.ts",
+    "./untrusted": "./src/untrusted.ts"
   },
   "scripts": {
     "test": "node test/run.cjs",

@@ -39,3 +39,4 @@ export * from "./tool-catalog";
 export * from "./tool-registry";
 export * from "./tool-gap";
 export * from "./techniques";
+export * from "./untrusted";

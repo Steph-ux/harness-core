@@ -55,4 +55,20 @@ module.exports = async ({ assert, jiti }) => {
   // No duplicate names in catalog.
   const names = all.map((e) => e.name);
   assert.equal(names.length, new Set(names).size, "no duplicate names");
+
+  // External assessment and crypto/secrets tools added to catalog.
+  for (const [toolName, expectedMethod] of [
+    ["fingerprintx", "go"],
+    ["sshamble", "go"],
+    ["baddns", "pipx"],
+    ["aardwolf", "pipx"],
+    ["kingfisher", "pipx"],
+    ["testssl.sh", "apt"],
+    ["garak", "pipx"],
+    ["promptfoo", "npm"],
+  ]) {
+    const entry = lookupInstall(toolName);
+    assert.ok(entry, `${toolName} is in the installable catalog`);
+    assert.equal(entry.method, expectedMethod, `${toolName} uses ${expectedMethod}`);
+  }
 };

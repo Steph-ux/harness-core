@@ -61,6 +61,7 @@ database, so a test can hand it a stub and a host can hand it the real store.
 | `osint-ingest.ts` | Pure line/httpx/JSON dump parser (`planIngest`) validating hosts/IPs/URLs and stripping credentials before entity/relation upsert |
 | `coverage-roles.ts` | Per-asset-kind checklist templates (`ASSET_STEPS`, `assetSteps`) with `Object.hasOwn` lookup safety |
 | `coverage-profiles.ts` | Bounded deep coverage checklists and contracts (`COVERAGE_PROFILES`, `COVERAGE_CONTRACTS`) for deep, mobile, cloud, harness, and gaps |
+| `untrusted.ts` | Invisible-character stripping, prompt-injection signal detection, and nonce-bound fencing for untrusted data |
 | `util.ts` | Scope slugging (`scopeFor`), SHA-256 hashing, secret redaction (`redactText`/`redact`), learning-text guards, `atomicWrite`, and `assertPlainPath` |
 
 ## Where the host plugs in

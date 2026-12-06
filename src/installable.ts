@@ -50,9 +50,15 @@ const CATALOG: InstallEntry[] = [
   { name: "cariddi", method: "go", package: "github.com/edoardottt/cariddi/cmd/cariddi@latest", description: "Crawl for endpoints, secrets and strings" },
   { name: "dalfox", method: "go", package: "github.com/hahwul/dalfox/v2@latest", description: "XSS scanner" },
   { name: "gitleaks", method: "go", package: "github.com/gitleaks/gitleaks/v8@latest", description: "Secret detection in git history" },
+  { name: "fingerprintx", method: "go", package: "github.com/praetorian-inc/fingerprintx/cmd/fingerprintx@latest", description: "Service fingerprinting on non-HTTP open ports" },
+  { name: "sshamble", method: "go", package: "github.com/runZeroInc/sshamble@latest", description: "SSH handshake, host-key badkeys and pre-auth bypass audit" },
 
   // --- Python (pipx) ---
   { name: "bbot", method: "pipx", package: "bbot", description: "Attack surface mapping" },
+  { name: "baddns", method: "pipx", package: "baddns", description: "Dangling DNS and subdomain takeover detection" },
+  { name: "aardwolf", method: "pipx", package: "aardwolf", binaries: ["ardpscan"], description: "RDP client and unauthenticated login-screen screenshot tool" },
+  { name: "kingfisher", method: "pipx", package: "kingfisher-bin", binaries: ["kingfisher"], description: "Secret scanning with optional read-only provider validation" },
+  { name: "garak", method: "pipx", package: "garak", description: "LLM vulnerability scanner for prompt injection, leaks and encoding bypasses" },
   { name: "arjun", method: "pipx", package: "arjun", description: "HTTP parameter discovery" },
   { name: "dirsearch", method: "pipx", package: "dirsearch", description: "Web path brute force" },
   { name: "paramspider", method: "pipx", package: "paramspider", description: "Mine parameter names from archived URLs" },
@@ -96,6 +102,7 @@ const CATALOG: InstallEntry[] = [
   { name: "amass", method: "apt", package: "amass", description: "Attack surface mapping" },
   { name: "whatweb", method: "apt", package: "whatweb", description: "Web technology fingerprinting" },
   { name: "wafw00f", method: "apt", package: "wafw00f", description: "WAF detection" },
+  { name: "testssl.sh", method: "apt", package: "testssl.sh", binaries: ["testssl", "testssl.sh"], description: "Comprehensive TLS/SSL protocol, cipher and PQC KEM audit" },
 
   // --- Cloud CLIs ---
   { name: "aws", method: "pip", package: "awscli", description: "AWS command-line interface" },
@@ -105,6 +112,7 @@ const CATALOG: InstallEntry[] = [
 
   // --- NPM ---
   { name: "retire", method: "npm", package: "retire", description: "JS dependency vulnerability scanner" },
+  { name: "promptfoo", method: "npm", package: "promptfoo", description: "LLM red-teaming and prompt-injection evaluation harness" },
 
   // --- Cargo ---
   { name: "rustscan", method: "cargo", package: "rustscan", description: "Fast port discovery with nmap handoff" },
