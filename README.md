@@ -42,20 +42,27 @@ plugin before reading its catalogue. Then check `harness-core.proof` in
 All procedures and methods shipped under `.opencode/skills/` (`capitaliser-cyber`,
 `rapports-cyber`, `harness-cyber-playbooks`, and the 60 `harness-*` methods)
 are registered dynamically by the plugin from the repository, alongside active
-learned methods. To mirror them into `~/.config/opencode/skills/` as well, run
-`node scripts/sync-skills.cjs` (`--dry-run` / `--check` supported). The method
-catalogue is also declared in `src/routing.ts` so the contract can be checked
-anywhere. A failed load never satisfies an enforced route requirement.
+learned methods. Shipped coverage spans business-logic/adversarial auditing
+(`harness-counter-logic`), Post-Quantum Crypto Readiness
+(`harness-crypto-tls` with browser-ordered `X25519MLKEM768` probes and
+`sshamble`), multi-engine secret scanning (`harness-secret-scan` with
+`gitleaks`, `trufflehog`, and `kingfisher`), and model-agnostic LLM/prompt-injection
+assessment (`harness-llm-security` from small open-weight runtimes up to frontier
+and agentic applications). To mirror them into `~/.config/opencode/skills/` as
+well, run `node scripts/sync-skills.cjs` (`--dry-run` / `--check` supported).
+The method catalogue is also declared in `src/routing.ts` so the contract can
+be checked anywhere. A failed load never satisfies an enforced route requirement.
 
 ## Guarantees and limits
 
 - Operational observations are immutable and confined to their scope. The
   fingerprint covers the whole output, even beyond the kept excerpt. Inputs and
   outputs shown to the model are redacted.
-- Launching a command does not prove it succeeded. `cyber_process read` checks
-  the whole trace and only reports a successful result after a clean exit with
-  code 0. States: `running`, `succeeded`, `failed`, `timed_out`, `stopped`,
-  `unknown`. An old process without a reliable result stays `unknown`.
+- Launching a command does not prove it succeeded. `cyber_process read`
+  (with optional bounded `waitMs` waiting and fail-closed PID/zombie identity
+  checks) reads the whole trace and only reports a successful result after a
+  clean exit with code 0. States: `running`, `succeeded`, `failed`, `timed_out`,
+  `stopped`, `unknown`. An old process without a reliable result stays `unknown`.
 - The Node supervisor is independent of the server. Default deadline: 120 s;
   maximum: 600 s. On Linux, descendants in the group that outlive their parent
   are killed and make the result fail. Off Linux the supervisor signals the
@@ -67,10 +74,20 @@ anywhere. A failed load never satisfies an enforced route requirement.
   truncated to the last twenty. A missing or blocked dependency prevents
   starting; a closure without valid evidence stays visible as a blocker on
   resume.
-- Verifying a finding binds its revision to a reproduction and a negative
-  control observed in a distinct session, after its creation and after any
-  reopened validation. It is not human approval. A marker proves the observed
-  result; the analysis must justify the impact.
+- Verifying a finding binds its revision to fresh `reproduction` and
+  `negative-control` observations with distinct outputs covering every declared
+  criterion, attested via `cyber_verification action="attest"` **from that same
+  independent session** after finding creation and after any reopened
+  validation. Disproven or closed findings cannot be verified, and verification
+  is not human approval. A marker proves the observed result; the analysis must
+  justify the impact.
+- **Untrusted target data & prompt-injection defense (`src/untrusted.ts`)**:
+  strips invisible/bidi smuggling characters, runs bounded prompt-injection
+  signal detection (EN/FR instruction overrides, workflow hijacks, report
+  injection, and Llama-3/ChatML/XML role-boundary spoofing), and wraps untrusted
+  content in random-nonce fences (`<<<UNTRUSTED_DATA ...>>>` via `fenceUntrusted`)
+  across `lessonPrompt`, `cyber_review`, and remote HTTP(S) `SourceSynchronizer`
+  ingestion.
 - The harness tracks evidence and permissions. It is not a network sandbox and
   does not infer a target authorisation from a folder. Define the mandate and
   the scope in the mission.
@@ -97,18 +114,26 @@ is scope-local: another project sees nothing.
 
 ## Vulnerability lookup
 
-`cyber_cve` supports three actions, all recorded as immutable observations:
+`cyber_cve` supports three actions, all recorded as immutable observations and
+enriched with **CISA KEV** (cached on disk for 24 h under
+`state/cve-cache/cisa-kev.json`), **FIRST EPSS** scoring, `hasPublicExploit`
+correlation against `searchsploit`, `attackScope` (`external` / `local_only` /
+`unclear` from CVSS `AV:L`/`AV:P` or kernel-local wording), and deterministic
+priority sorting (`hot` > `elevated` > `standard` > `local-only`):
 
 - `lookup` / `batch` (up to 20 packages): queries OSV for open-source ecosystems
   (`PyPI`, `npm`, `Go`, `Debian`, `Ubuntu`, `Alpine`, `Packagist`, `Maven`,
   `NuGet`, `RubyGems`, `crates.io`, `Hex`, `GitHub Actions`). Answers are
-  bounded (100 entries, 500 characters per summary, 512 KB response cap).
+  bounded (100 entries, 500 characters per summary, 512 KB response cap) and
+  enriched with KEV/EPSS/priority.
 - `search`: queries **NVD API v2** (supporting keyword search, direct `cpeName`
   lookup, CPE version-range matching fallback, and CVSS v3.1/v3.0/v2.0 sorting)
   plus local **`searchsploit`** for services, servers, CMS, appliances, and
-  firmware. To raise the public NVD rate limit, place your key once in
-  `~/.local/share/harness-core/state/nvd-api-key` (`chmod 600`) or set
-  `NVD_API_KEY` (the environment variable wins when set).
+  firmware. Accepts `filterLocalOnly: true` to omit `local_only` CVEs and
+  emits distribution-backport warnings (`detectDistroBackport`) for
+  distro-packaged daemons/banners. To raise the public NVD rate limit, place
+  your key once in `~/.local/share/harness-core/state/nvd-api-key` (`chmod 600`)
+  or set `NVD_API_KEY` (the environment variable wins when set).
 
 Pair lookups with the entity graph: a `technology` entity (`wordpress:6.5`), a
 `vulnerability` entity (`CVE-2024-…`), and an `affected-by` relation. A version
@@ -123,8 +148,12 @@ person, or an outliner such as CherryTree, can read: the target, its branches,
 what is closed with its observations, and what is blocked with its reason.
 `assets` seeds one branch per known entity, with the steps its kind needs: a host
 gets surface, DNS, TLS, HTTP, ports then validation; an account gets OSINT,
-repositories, secrets then validation. A branch closes only after its sub-steps,
-so a target list becomes a checklist instead of a paragraph.
+repositories, secrets then validation. Creating a mission also auto-seeds
+target-adaptive deep coverage profiles (`deep`, `mobile`, `cloud`, `harness`,
+`gaps`), while the investigation arbiter emits stagnation/coverage directives
+and the Counter-Logic Gauntlet until every declared surface is addressed or
+explicitly blocked. A branch closes only after its sub-steps, so a target list
+becomes a checklist instead of a paragraph.
 
 ## Platforms and portability
 
@@ -236,6 +265,7 @@ not a server billing cap.
 | `skills/` | Revisions and learned methods |
 | `verifier` | Optional single-line `provider/model` pin (`HARNESS_VERIFIER` wins) |
 | `nvd-api-key` | Optional single-line NVD API v2 key (`NVD_API_KEY` wins) |
+| `cve-cache/cisa-kev.json` | Cached CISA KEV catalog (24 h TTL) |
 
 SQLite migrations are additive. No missing full hash is invented for old
 observations, and no old process is turned into a success. Back up the state
@@ -260,8 +290,7 @@ every platform. To run the report contract on its own, use the same launcher:
 `npm test` reports how many suites it skipped. The command supervision owns a
 process group and reads a durable terminal result, so it runs on Linux only:
 the suites that cover it are skipped elsewhere, with their reason, and they are
-checked on Linux. A skipped suite is never a suite that passed. `npm run verify`
-uses the Python interpreter the machine has, so it runs on every platform.
+checked on Linux. A skipped suite is never a suite that passed.
 
 The hosted workflow may be unavailable (Actions billing). The repository then
 provides an equivalent local check, run before every push:
@@ -377,12 +406,15 @@ produced the expected effects. No extra audit row is written on each injection
 of the capability block or each operational call.
 
 Acquiring a missing capability follows a fixed order: inventory with `plan`, search
-for an existing maintained tool, judge the fit, then install it under a bounded
-rule (pinned version, verified checksum, `~/.local/opt`, never root without the
-operator, never a remote script piped into a shell) and record the URL, version,
-licence and sha256. Adapt only when nothing fits, through `propose` with its
-provenance, then `validate` on distinct positive and negative observations, then
-`activate`.
+for an existing maintained tool (starting from the static installable catalog in
+`src/installable.ts`, which covers user-space `go`/`pipx`/`npm` no-`sudo` tools
+such as `fingerprintx`, `sshamble`, `baddns`, `aardwolf`/`ardpscan`, `kingfisher`,
+`garak`, and `promptfoo` alongside `apt` packages like `testssl.sh` and `nmap`),
+judge the fit, then install it under a bounded rule (pinned version, verified
+checksum, `~/.local/opt`, never root without the operator, never a remote script
+piped into a shell) and record the URL, version, licence and sha256. Adapt only
+when nothing fits, through `propose` with its provenance, then `validate` on
+distinct positive and negative observations, then `activate`.
 
 Creating files grants neither target authorisation nor extra system access.
 Validation is not a substitute for a human security review. Execution evidence
