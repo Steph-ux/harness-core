@@ -630,7 +630,22 @@ export function closingGate(value: Capsule): string {
     (task) => task.status === "pending" || task.status === "in-progress",
   ).length;
   if (running) blockers.push(`${running} step(s) still open`);
-  if (value.blocked) blockers.push(`${value.blocked} step(s) blocked`);
+  const blockedCount = Math.max(
+    value.blocked ?? 0,
+    value.tasks.filter((task) => task.status === "blocked").length,
+  );
+  if (blockedCount) blockers.push(`${blockedCount} step(s) blocked`);
+  const unproven = value.tasks.filter(
+    (task) => task.status === "completed" && !task.evidence?.length,
+  ).length;
+  if (unproven) blockers.push(`${unproven} completed step(s) lack evidence`);
+  if (!mission || mission.state !== "CLOSED") {
+    const unverifiedFindings = (value.findings ?? []).filter(
+      (f) => f.status === "unverified",
+    ).length;
+    if (unverifiedFindings)
+      blockers.push(`${unverifiedFindings} finding(s) still unverified`);
+  }
   if (value.approvals?.length)
     blockers.push(`${value.approvals.length} action(s) wait for the operator`);
   if (value.processes?.length)

@@ -329,6 +329,45 @@ module.exports = async ({ assert, jiti }) => {
         /^  ✓ .{1,24}…$/,
       );
 
+      // Wave 4.15 regressions: buildTaskTreeSnapshot cycle guard + prioritizing open branches over completed nodes
+      const cyclicNode = {
+        id: "cyc-1",
+        title: "Cyclic root",
+        status: "in-progress",
+        dependsOn: [],
+        createdAt: "2026-01-01T00:00:00.000Z",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        children: [],
+      };
+      cyclicNode.children.push(cyclicNode);
+      const cycSnap = buildTaskTreeSnapshot({ tasks: [cyclicNode], tree: [cyclicNode] });
+      assert.equal(cycSnap.nodes.length, 1, "cyclic task tree does not stack overflow");
+      const manyTasks = [
+        ...Array.from({ length: 26 }, (_, i) => ({
+          id: `done-${i}`,
+          title: `Done ${i}`,
+          status: "completed",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        })),
+        {
+          id: "open-tail",
+          title: "Open tail branch",
+          status: "in-progress",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        },
+      ];
+      const prioSnap = buildTaskTreeSnapshot({ tasks: manyTasks, tree: manyTasks, maxNodes: 24 });
+      assert.ok(
+        prioSnap.nodes.some((n) => n.id === "open-tail"),
+        "active/open branch stays visible even after >24 completed tasks",
+      );
+
       // Concurrent lock retry succeeds when a live lock clears briefly, and still fails when permanently held
       const { Worker } = require("node:worker_threads");
       const lockFile = path.join(state, `tasks-${scope}.json.lock`);

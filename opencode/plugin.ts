@@ -484,6 +484,7 @@ export default {
         skills as any,
         scope,
         proposal,
+        sessionID,
       );
       try {
         publishToolImprovements(outcome.analysis, sessionID);
@@ -980,7 +981,7 @@ export default {
             : undefined,
           workflow: mission ? workflow.status(scope, mission.id) : undefined,
           approvals: platform
-            .approvals(scope, "pending", 20)
+            .approvals(scope, "pending", 20, mission?.id)
             .map(({ id, action, justification }: any) => ({
               id,
               action: action.slice(0, 200),
@@ -1867,13 +1868,43 @@ export default {
           required: ["action"],
           additionalProperties: false,
         },
-        execute: async (input: any) => {
+        execute: async (input: any, context?: any) => {
           const validPackageName = (pkg: string) =>
             /^[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,200}$/.test(pkg);
           const validPackageVersion = (ver: string) =>
             Boolean(ver.trim()) &&
             ver.length <= 100 &&
             !/[\s\u0000-\u001f]/.test(ver);
+          const readBoundedText = async (
+            resp: any,
+            maxBytes: number,
+            sig?: AbortSignal,
+          ): Promise<string> => {
+            const reader = resp?.body?.getReader?.();
+            if (!reader) {
+              const raw = await resp.text();
+              if (Buffer.byteLength(raw, "utf8") > maxBytes)
+                throw new Error("osv-too-large");
+              return raw;
+            }
+            const chunks: Uint8Array[] = [];
+            let total = 0;
+            try {
+              for (;;) {
+                sig?.throwIfAborted();
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  total += value.byteLength;
+                  if (total > maxBytes) throw new Error("osv-too-large");
+                  chunks.push(value);
+                }
+              }
+            } finally {
+              await reader.cancel().catch(() => {});
+            }
+            return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
+          };
           if (input.action === "search") {
             const tech =
               typeof input.technology === "string"
@@ -1943,6 +1974,7 @@ export default {
             };
             const results = [];
             for (const item of items) {
+              context?.signal?.throwIfAborted();
               if (!item || typeof item !== "object") {
                 results.push({ ecosystem: "", package: "", version: null, error: "invalid" });
                 continue;
@@ -1965,14 +1997,18 @@ export default {
                 continue;
               }
               try {
+                const reqSignal = context?.signal
+                  ? AbortSignal.any([AbortSignal.timeout(10000), context.signal])
+                  : AbortSignal.timeout(10000);
                 const resp = await fetch("https://api.osv.dev/v1/query", {
                   method: "POST",
+                  redirect: "error",
                   headers: { "content-type": "application/json" },
                   body: JSON.stringify({
                     package: { ecosystem: eco, name: pkg },
                     ...(ver ? { version: ver } : {}),
                   }),
-                  signal: AbortSignal.timeout(10000),
+                  signal: reqSignal,
                 });
                 if (!resp.ok) {
                   results.push({ ecosystem: eco, package: pkg, version: ver ?? null, error: `osv-${resp.status}` });
@@ -1983,10 +2019,15 @@ export default {
                   results.push({ ecosystem: eco, package: pkg, version: ver ?? null, error: "osv-too-large" });
                   continue;
                 }
-                const text = await resp.text();
-                if (Buffer.byteLength(text, "utf8") > 512000) {
-                  results.push({ ecosystem: eco, package: pkg, version: ver ?? null, error: "osv-too-large" });
-                  continue;
+                let text: string;
+                try {
+                  text = await readBoundedText(resp, 512000, reqSignal);
+                } catch (err) {
+                  if (err instanceof Error && err.message === "osv-too-large") {
+                    results.push({ ecosystem: eco, package: pkg, version: ver ?? null, error: "osv-too-large" });
+                    continue;
+                  }
+                  throw err;
                 }
                 results.push({
                   ecosystem: eco,
@@ -1995,6 +2036,7 @@ export default {
                   vulnerabilities: summarizeOsv(JSON.parse(text)),
                 });
               } catch (err) {
+                if (context?.signal?.aborted) throw err;
                 results.push({
                   ecosystem: eco,
                   package: pkg,
@@ -2016,20 +2058,29 @@ export default {
             input.version === undefined ? undefined : String(input.version);
           if (version !== undefined && !validPackageVersion(version))
             throw new Error("Invalid package version");
+          const lookupSignal = context?.signal
+            ? AbortSignal.any([AbortSignal.timeout(15000), context.signal])
+            : AbortSignal.timeout(15000);
           const response = await fetch("https://api.osv.dev/v1/query", {
             method: "POST",
+            redirect: "error",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               package: { ecosystem, name },
               ...(version ? { version } : {}),
             }),
-            signal: AbortSignal.timeout(15000),
+            signal: lookupSignal,
           });
           if (!response.ok)
             throw new Error(`OSV refused the lookup (${response.status})`);
-          const text = await response.text();
-          if (Buffer.byteLength(text, "utf8") > 512000)
-            throw new Error("OSV response is too large");
+          let text: string;
+          try {
+            text = await readBoundedText(response, 512000, lookupSignal);
+          } catch (err) {
+            if (err instanceof Error && err.message === "osv-too-large")
+              throw new Error("OSV response is too large");
+            throw err;
+          }
           return {
             content: JSON.stringify({
               ecosystem,
@@ -2604,39 +2655,9 @@ export default {
               }
               if (groups.length) {
                 const proofSessionID = ensureSession(context.sessionID, scope);
-                const loaded = new Set<string>();
-                let cursor = 0;
-                for (;;) {
-                  const page = knowledge.observationsAfter(scope, cursor, 200);
-                  if (!page.length) break;
-                  for (const { observation: row } of page) {
-                    if (row.sessionId !== proofSessionID || !row.success)
-                      continue;
-                    if (
-                      row.tool === "skill" &&
-                      row.input &&
-                      typeof row.input === "object"
-                    ) {
-                      const id = String(
-                        (row.input as any).id ?? (row.input as any).name ?? "",
-                      );
-                      if (id) loaded.add(id);
-                    } else if (
-                      row.tool === "cyber_method" &&
-                      row.input &&
-                      typeof row.input === "object" &&
-                      (row.input as any).action === "load"
-                    ) {
-                      const name = String((row.input as any).name ?? "");
-                      if (name) {
-                        loaded.add(name);
-                        loaded.add(`${LEARNED_PREFIX}${name}`);
-                      }
-                    }
-                  }
-                  if (page.length < 200) break;
-                  cursor = page[page.length - 1].cursor;
-                }
+                const loaded = new Set<string>(
+                  knowledge.loadedSkillToolsForSession(scope, proofSessionID),
+                );
                 for (const id of loadedMethodsBySession.get(
                   `${proofSessionID}\0${scope}`,
                 ) ?? [])

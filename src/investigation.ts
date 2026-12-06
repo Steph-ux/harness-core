@@ -86,19 +86,26 @@ function normalizeHypothesis(h: Hypothesis): Hypothesis {
  * A hypothesis confirms only with a reproduction and a negative control that
  * observe different outputs. A successful observation alone is not a claim.
  */
+const ownOutput = (
+  outputs: Record<string, string>,
+  id: string,
+): string | undefined =>
+  Object.prototype.hasOwnProperty.call(outputs, id) ? outputs[id] : undefined;
+
 export function canConfirmHypothesis(h: Hypothesis): boolean {
   const control = h.control ?? [];
   const outputs = h.outputs ?? {};
   if (h.evidence.length === 0 || control.length === 0) return false;
   for (const eid of h.evidence) {
-    if (!outputs[eid]) return false;
+    if (!ownOutput(outputs, eid)) return false;
     if (control.includes(eid)) return false;
   }
   for (const cid of control) {
-    if (!outputs[cid]) return false;
+    const ctrlOut = ownOutput(outputs, cid);
+    if (!ctrlOut) return false;
     if (h.evidence.includes(cid)) return false;
     for (const eid of h.evidence) {
-      if (outputs[cid] === outputs[eid]) return false;
+      if (ctrlOut === ownOutput(outputs, eid)) return false;
     }
   }
   return true;
@@ -127,6 +134,7 @@ function bindObservation(
   observationId: string,
   outputHash: string,
 ): void {
+  if (!identifier(observationId)) throw new Error("Invalid observation id");
   const fingerprint = outputHash.trim();
   if (!fingerprint)
     throw new Error("A bound observation needs the output fingerprint");
@@ -134,13 +142,19 @@ function bindObservation(
   if (other.includes(observationId))
     throw new Error("A negative control cannot be the reproduction");
   for (const id of other) {
-    if (h.outputs[id] && h.outputs[id] === fingerprint)
+    const otherOut = ownOutput(h.outputs, id);
+    if (otherOut && otherOut === fingerprint)
       throw new Error(
         "A negative control must observe a different output than the reproduction",
       );
   }
   if (!h[list].includes(observationId)) h[list].push(observationId);
-  h.outputs[observationId] = fingerprint;
+  Object.defineProperty(h.outputs, observationId, {
+    value: fingerprint,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
 }
 
 export class HypothesisTracker {
@@ -217,6 +231,7 @@ export class HypothesisTracker {
 
   refute(id: string, observationId: string, timestamp: string): Hypothesis {
     assertTimestamp(timestamp);
+    if (!identifier(observationId)) throw new Error("Invalid observation id");
     const h = this.find(id);
     if (h.state === "confirmed")
       throw new Error(`Hypothesis ${id} is confirmed; open a new one`);
@@ -234,7 +249,7 @@ export class HypothesisTracker {
       const next = advanceHypothesis(h, now);
       if (next !== h.state) {
         h.state = next;
-        h.updatedAt = new Date(now).toISOString();
+        if (next !== "stale") h.updatedAt = new Date(now).toISOString();
         if (next === "stale") stale.push(normalizeHypothesis(h));
       }
     }
@@ -1487,6 +1502,7 @@ export function assembleInvestigation(opts: {
   observations: readonly {
     tool: string;
     hash: string;
+    rawHash?: string | null;
     success: boolean;
     timestamp: string;
     input?: unknown;
@@ -1498,7 +1514,7 @@ export function assembleInvestigation(opts: {
 }): InvestigationState {
   const calls: ToolCall[] = opts.observations.map((o) => ({
     tool: o.tool,
-    outputHash: o.hash,
+    outputHash: o.rawHash || o.hash,
     success: o.success,
     timestamp: o.timestamp,
     ...(o.input !== undefined ? { input: o.input } : {}),

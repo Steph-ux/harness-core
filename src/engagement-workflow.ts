@@ -10,6 +10,8 @@ import {
   newId,
   now,
   redactText,
+  sanitizeHtmlCommentText,
+  withFileLock,
 } from "./util";
 import type { PlatformStore } from "./platform-store";
 import type { StorePort } from "./types";
@@ -52,11 +54,9 @@ function publishCapitalizationJournal(record: {
   const lessons =
     lessonsCandidates.find((file) => fs.existsSync(file)) ??
     path.join(resolved, "LESSONS.md");
-  const safeReason = record.reason
-    .replace(/\s+/g, " ")
-    .replaceAll("<!--", "< !--")
-    .replaceAll("-->", "-- >")
-    .slice(0, 500);
+  const safeReason = sanitizeHtmlCommentText(
+    record.reason.replace(/\s+/g, " "),
+  ).slice(0, 500);
   const line =
     `- ${record.recordedAt.slice(0, 10)} — ${record.id} (validated): ` +
     safeReason;
@@ -68,26 +68,30 @@ function upsertJournalBlock(file: string, snapshotHash: string, line: string): v
   const begin = `<!-- harness-capitalization ${snapshotHash} -->`;
   const end = `<!-- /harness-capitalization ${snapshotHash} -->`;
   const section = `${begin}\n${line}\n${end}\n`;
-  let current = "";
-  try {
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (stat && !stat.isFile())
-      throw new Error("Configured tool journal file is invalid");
-    if (stat) current = fs.readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  }
-  const start = current.indexOf(begin);
-  let next: string;
-  if (start >= 0) {
-    const stop = current.indexOf(end, start);
-    if (stop < 0) throw new Error("Broken capitalization marker");
-    // The stored block already ends with a newline; do not keep the old one.
-    const tail = current.slice(stop + end.length).replace(/^\n/, "");
-    next = current.slice(0, start) + section + tail;
-  } else
-    next = (current && !current.endsWith("\n") ? current + "\n" : current) + section;
-  if (next !== current) atomicWrite(file, next);
+  withFileLock(`${file}.lock`, () => {
+    let current = "";
+    try {
+      const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+      if (stat && !stat.isFile())
+        throw new Error("Configured tool journal file is invalid");
+      if (stat && stat.size > 5 * 1024 * 1024)
+        throw new Error("Configured tool journal file exceeds maximum size");
+      if (stat) current = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    const start = current.indexOf(begin);
+    let next: string;
+    if (start >= 0) {
+      const stop = current.indexOf(end, start);
+      if (stop < 0) throw new Error("Broken capitalization marker");
+      // The stored block already ends with a newline; do not keep the old one.
+      const tail = current.slice(stop + end.length).replace(/^\n/, "");
+      next = current.slice(0, start) + section + tail;
+    } else
+      next = (current && !current.endsWith("\n") ? current + "\n" : current) + section;
+    if (next !== current) atomicWrite(file, next);
+  });
 }
 const kinds = [
   "evidence",
@@ -684,6 +688,11 @@ export class EngagementWorkflow {
           "UPDATE workflow_reports SET payload=?,reviewed=0 WHERE id=? AND scope=?",
         )
         .run(json(payload), id, scope);
+      this.db
+        .prepare(
+          "UPDATE nodes SET state='PENDING',result='null',lease=NULL,owner=NULL,expires=NULL WHERE scope=? AND mission_id=? AND id='report' AND state='COMPLETED'",
+        )
+        .run(scope, r.missionId);
       this.event(scope, "report.generated", {
         id,
         artifacts: artifactIds,
@@ -749,6 +758,13 @@ export class EngagementWorkflow {
           id,
           scope,
         );
+      if (input.decision !== "approved") {
+        this.db
+          .prepare(
+            "UPDATE nodes SET state='PENDING',result='null',lease=NULL,owner=NULL,expires=NULL WHERE scope=? AND mission_id=? AND id='report' AND state='COMPLETED'",
+          )
+          .run(scope, r.missionId);
+      }
       this.event(scope, "report.reviewed", { id, review });
       return this.report(scope, id);
     });

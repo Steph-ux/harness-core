@@ -16,6 +16,7 @@ module.exports = async ({ assert, jiti }) => {
   const {
     HypothesisTracker,
     advanceHypothesis,
+    canConfirmHypothesis,
     detectStagnation,
     CoverageMap,
     directives,
@@ -1110,6 +1111,59 @@ module.exports = async ({ assert, jiti }) => {
   assert.equal(merged.total, 2, "merged coverage combines explicit surfaces and task branches and deduplicates matching labels");
   assert.equal(merged.tested, 1, "merged coverage preserves tested explicit surface");
   assert.equal(merged.untested, 1, "merged coverage exposes open task branch instead of hiding it behind explicit coverage");
+
+  // Wave 3.9 regressions: stale stays stale across ticks, assembleInvestigation uses rawHash, __proto__ guarded
+  const staleHt = new HypothesisTracker();
+  const hStaleFix = staleHt.propose("H-no-heal", "Session fixation", "2026-01-01T00:00:00.000Z");
+  staleHt.tick(Date.parse("2026-01-01T00:35:00.000Z"));
+  staleHt.tick(Date.parse("2026-01-01T00:36:00.000Z"));
+  assert.equal(
+    staleHt.list().find((x) => x.id === hStaleFix.id)?.state,
+    "stale",
+    "stale hypothesis stays stale on follow-up tick instead of self-healing to testing",
+  );
+  assert.throws(
+    () => staleHt.addControl("H-no-heal", "__proto__", "2026-01-01T00:37:00.000Z", "fp-1"),
+    /Invalid observation id/,
+    "__proto__ is rejected as observation id",
+  );
+  assert.throws(
+    () => staleHt.refute("H-no-heal", "", "2026-01-01T00:37:00.000Z"),
+    /Invalid observation id/,
+    "empty observation id is rejected in refute()",
+  );
+  assert.equal(
+    canConfirmHypothesis({
+      id: "H-proto",
+      text: "Proto",
+      state: "testing",
+      evidence: ["__proto__"],
+      control: ["obs-c"],
+      outputs: { "obs-c": "same" },
+      counterEvidence: [],
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    }),
+    false,
+    "__proto__ inherited Object.prototype property cannot satisfy canConfirmHypothesis",
+  );
+  const repeatAssembled = assembleInvestigation({
+    observations: [1, 2, 3].map((i) => ({
+      tool: "shell",
+      hash: `unique-obs-hash-${i}`,
+      rawHash: "identical-output-digest",
+      success: true,
+      timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    })),
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.ok(
+    repeatAssembled.stagnation.some((s) => s.kind === "output-repeat"),
+    "assembleInvestigation feeds rawHash to output-repeat stagnation detector",
+  );
 
   fs.rmSync(ws, { recursive: true, force: true });
 };

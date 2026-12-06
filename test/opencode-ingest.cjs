@@ -13,6 +13,12 @@ const CORE = path.resolve(__dirname, "..");
 
 module.exports = async ({ assert, jiti }) => {
   const { planIngest } = jiti(path.join(CORE, "src", "osint-ingest.ts"));
+  const { stripHtmlTagsAndBlocks } = jiti(path.join(CORE, "src", "sources.ts"));
+  const tHtmlStart = Date.now();
+  const stripped = stripHtmlTagsAndBlocks(`${"<script>".repeat(25_000)}<p>ok</p>`);
+  assert.ok(Date.now() - tHtmlStart < 200, "stripHtmlTagsAndBlocks handles 200KB unclosed script tags in linear time");
+  assert.equal(stripped.trim(), "", "unclosed script block stops cleanly");
+  assert.match(stripHtmlTagsAndBlocks("<style>body{}</style><p>Hello</p>"), /Hello/);
   const lines = planIngest("lines", "a.test\nhttps://b.test/x\n\n# comment\n!!!\n");
   assert.deepEqual(
     lines.entities.map((entity) => `${entity.type}:${entity.key}`).sort(),

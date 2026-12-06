@@ -21,6 +21,21 @@ import { pathToFileURL } from "node:url";
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const activeProcs = new Set();
+const activeDirs = new Set();
+
+function cleanupAllActive() {
+  for (const proc of activeProcs) {
+    forceKillProcessGroup(proc);
+  }
+  activeProcs.clear();
+  for (const dir of activeDirs) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {}
+  }
+  activeDirs.clear();
+}
 
 export function assertPlainPath(file) {
   const raw = String(file ?? "");
@@ -234,9 +249,17 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
       () => finish(new Error("CDP timeout")),
       timeoutMs,
     );
+    const safeSend = (payload) => {
+      if (settled || ws.readyState !== WebSocket.OPEN) return;
+      try {
+        ws.send(payload);
+      } catch (err) {
+        finish(err instanceof Error ? err : new Error(String(err)));
+      }
+    };
     const sendCapture = () => {
       activeId = 2;
-      ws.send(
+      safeSend(
         JSON.stringify({
           id: 2,
           method: "Page.captureScreenshot",
@@ -246,7 +269,7 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
     };
     const checkReady = () => {
       activeId = 1;
-      ws.send(
+      safeSend(
         JSON.stringify({
           id: 1,
           method: "Runtime.evaluate",
@@ -258,7 +281,7 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
       if (waitReady) checkReady();
       else {
         activeId = 1;
-        ws.send(
+        safeSend(
           JSON.stringify({
             id: 1,
             method: "Page.captureScreenshot",
@@ -282,6 +305,10 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
       }
       if (!msg || typeof msg.id !== "number") return;
       if (waitReady && msg.id === 1 && activeId === 1) {
+        if (msg.error) {
+          finish(new Error(msg.error.message || "CDP error"));
+          return;
+        }
         const state = msg.result?.result?.value;
         if (state === "complete") {
           readyPollTimer = setTimeout(sendCapture, 150);
@@ -401,14 +428,20 @@ async function startPrivateXvfb() {
       [display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
       { stdio: "ignore", detached: process.platform !== "win32" },
     );
+    activeProcs.add(proc);
+    proc.on("error", () => {
+      activeProcs.delete(proc);
+    });
     const alive = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve(proc.exitCode == null), 250);
       proc.once("exit", () => {
         clearTimeout(timer);
+        activeProcs.delete(proc);
         resolve(false);
       });
     });
     if (alive) return { display, proc };
+    activeProcs.delete(proc);
   }
   return null;
 }
@@ -490,6 +523,7 @@ async function captureOnPrivateDisplay(opts, display) {
   if (!browserBin)
     throw new Error("No Chromium or Google Chrome executable found");
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "harness-browser-"));
+  activeDirs.add(userDataDir);
   const browserArgs = [
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
@@ -508,15 +542,22 @@ async function captureOnPrivateDisplay(opts, display) {
     stdio: ["ignore", "ignore", "pipe"],
     env: { ...process.env, DISPLAY: display },
   });
+  activeProcs.add(proc);
   let stderr = "";
   proc.stderr?.on("data", (chunk) => {
     if (stderr.length < 4096) stderr += chunk.toString("utf8");
   });
   let exited = false;
   let exitCode = null;
+  proc.on("error", (err) => {
+    exited = true;
+    activeProcs.delete(proc);
+    if (!stderr) stderr = err?.message || "spawn error";
+  });
   proc.once("exit", (code) => {
     exited = true;
     exitCode = code;
+    activeProcs.delete(proc);
   });
   try {
     const deadline = Date.now() + opts.timeoutMs;
@@ -579,7 +620,7 @@ async function captureOnPrivateDisplay(opts, display) {
     return {
       url: target.url,
       title: target.title,
-      bytes: fs.statSync(opts.dest).size,
+      bytes: fs.statSync(path.resolve(opts.dest)).size,
       isolated: true,
       privateDisplay: true,
       windowCapture: windowShot,
@@ -591,6 +632,8 @@ async function captureOnPrivateDisplay(opts, display) {
       await new Promise((r) => setTimeout(r, 25));
     }
     if (!exited) forceKillProcessGroup(proc);
+    activeProcs.delete(proc);
+    activeDirs.delete(userDataDir);
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     } catch {
@@ -643,15 +686,23 @@ async function captureIsolatedFallback(opts) {
     detached: process.platform !== "win32",
     stdio: ["ignore", "ignore", "pipe"],
   });
+  activeProcs.add(proc);
+  activeDirs.add(userDataDir);
   let stderr = "";
   proc.stderr?.on("data", (chunk) => {
     if (stderr.length < 4096) stderr += chunk.toString("utf8");
   });
   let exited = false;
   let exitCode = null;
+  proc.on("error", (err) => {
+    exited = true;
+    activeProcs.delete(proc);
+    if (!stderr) stderr = err?.message || "spawn error";
+  });
   proc.once("exit", (code) => {
     exited = true;
     exitCode = code;
+    activeProcs.delete(proc);
   });
 
   try {
@@ -713,6 +764,8 @@ async function captureIsolatedFallback(opts) {
       await new Promise((r) => setTimeout(r, 25));
     }
     if (!exited) forceKillProcessGroup(proc);
+    activeProcs.delete(proc);
+    activeDirs.delete(userDataDir);
     try {
       fs.rmSync(userDataDir, { recursive: true, force: true });
     } catch {}
@@ -737,6 +790,12 @@ const isMain = (() => {
 })();
 
 if (isMain) {
+  for (const sig of ["SIGTERM", "SIGINT"]) {
+    process.on(sig, () => {
+      cleanupAllActive();
+      process.exit(128 + (sig === "SIGINT" ? 2 : 15));
+    });
+  }
   runCapture()
     .then((info) => {
       process.stdout.write(JSON.stringify(info));

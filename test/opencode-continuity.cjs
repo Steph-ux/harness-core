@@ -236,6 +236,29 @@ module.exports = async ({ assert, jiti }) => {
   });
   assert.match(waiting, /wait for the operator/, "a pending approval is a blocker");
   assert.match(waiting, /still owned/, "an owned command is a blocker");
+  // Wave 3.11 regressions: closingGate checks blocked tasks, missing task evidence, and unverified findings
+  const unverifiedGate = closingGate({
+    ...value,
+    tasks: [],
+    open: 0,
+    blocked: 0,
+    findings: [{ id: "f-unv", title: "Unverified bug", severity: "high", status: "unverified" }],
+  });
+  assert.match(unverifiedGate, /finding\(s\) still unverified/, "closingGate blocks on unverified findings");
+  const blockedMismatchGate = closingGate({
+    ...value,
+    tasks: [{ id: "t-blk", title: "Blocked", status: "blocked", dependsOn: [], reason: "WAF" }],
+    open: 0,
+    blocked: 0,
+  });
+  assert.match(blockedMismatchGate, /step\(s\) blocked/, "closingGate counts blocked tasks independently of scalar");
+  const unprovenDoneGate = closingGate({
+    ...value,
+    tasks: [{ id: "t-noev", title: "Claimed", status: "completed", dependsOn: [] }],
+    open: 0,
+    blocked: 0,
+  });
+  assert.match(unprovenDoneGate, /lack evidence/, "closingGate refuses completed tasks lacking evidence");
   const withReport = (reviewed, restitutions) => ({
     ...value,
     tasks: [],

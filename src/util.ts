@@ -355,6 +355,173 @@ export function atomicWrite(file: string, content: string): void {
     }
   }
 }
+
+const FILE_LOCK_STALE_MS = 30_000;
+const FILE_RECOVERY_STALE_MS = 5_000;
+const FILE_LOCK_RETRY_MS = [15, 25, 40, 60] as const;
+const FILE_LOCK_WAIT = new Int32Array(new SharedArrayBuffer(4));
+
+function lockPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+function isStaleLockFile(
+  lock: string,
+  stat: fs.Stats,
+  staleMs = FILE_LOCK_STALE_MS,
+): boolean {
+  try {
+    const raw = fs.readFileSync(lock, "utf8").trim();
+    if (raw) {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (
+        typeof parsed?.pid === "number" &&
+        Number.isInteger(parsed.pid) &&
+        parsed.pid > 0 &&
+        parsed.pid !== process.pid &&
+        !lockPidAlive(parsed.pid)
+      )
+        return true;
+    }
+  } catch {
+    /* Unreadable or partial lock relies on the age threshold below. */
+  }
+  return Date.now() - stat.mtimeMs > staleMs;
+}
+
+export function withFileLock<T>(
+  lock: string,
+  fn: () => T,
+  busyMessage = "Concurrent update; retry from the current state",
+): T {
+  const resolved = path.resolve(lock);
+  assertPlainPath(resolved);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  let fd = -1;
+  for (let attempt = 0; attempt <= FILE_LOCK_RETRY_MS.length; attempt += 1) {
+    assertPlainPath(resolved);
+    try {
+      fd = fs.openSync(resolved, "wx", 0o600);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const stat = fs.lstatSync(resolved, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink())
+      throw new Error("Linked or special harness paths are not allowed");
+    if (stat && isStaleLockFile(resolved, stat)) {
+      const recovery = `${resolved}.recover`;
+      let recFd: number | undefined;
+      try {
+        for (let pass = 0; pass < 2; pass += 1) {
+          assertPlainPath(recovery);
+          try {
+            recFd = fs.openSync(recovery, "wx", 0o600);
+            fs.writeSync(
+              recFd,
+              JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+            );
+            break;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+            if (pass > 0) break;
+            const recStat = fs.lstatSync(recovery, { throwIfNoEntry: false });
+            if (recStat?.isSymbolicLink())
+              throw new Error("Linked or special harness paths are not allowed");
+            if (
+              recStat &&
+              isStaleLockFile(recovery, recStat, FILE_RECOVERY_STALE_MS)
+            ) {
+              const recCur = fs.lstatSync(recovery, { throwIfNoEntry: false });
+              if (
+                recCur &&
+                !recCur.isSymbolicLink() &&
+                recCur.dev === recStat.dev &&
+                recCur.ino === recStat.ino &&
+                recCur.mtimeMs === recStat.mtimeMs &&
+                isStaleLockFile(recovery, recCur, FILE_RECOVERY_STALE_MS)
+              ) {
+                try {
+                  fs.unlinkSync(recovery);
+                } catch {}
+              }
+            } else {
+              break;
+            }
+          }
+        }
+        if (recFd !== undefined) {
+          const cur = fs.lstatSync(resolved, { throwIfNoEntry: false });
+          if (
+            cur &&
+            !cur.isSymbolicLink() &&
+            cur.dev === stat.dev &&
+            cur.ino === stat.ino &&
+            cur.mtimeMs === stat.mtimeMs &&
+            isStaleLockFile(resolved, cur)
+          )
+            fs.unlinkSync(resolved);
+        }
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message.includes("Linked or special")
+        )
+          throw error;
+      } finally {
+        if (recFd !== undefined) {
+          fs.closeSync(recFd);
+          try {
+            fs.unlinkSync(recovery);
+          } catch {}
+        }
+      }
+      try {
+        assertPlainPath(resolved);
+        fd = fs.openSync(resolved, "wx", 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    if (attempt < FILE_LOCK_RETRY_MS.length)
+      Atomics.wait(FILE_LOCK_WAIT, 0, 0, FILE_LOCK_RETRY_MS[attempt]);
+  }
+  if (fd < 0) throw new Error(busyMessage);
+  try {
+    fs.writeSync(
+      fd,
+      JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+    );
+    return fn();
+  } finally {
+    const held = fs.fstatSync(fd);
+    fs.closeSync(fd);
+    const onDisk = fs.lstatSync(resolved, { throwIfNoEntry: false });
+    if (onDisk && onDisk.dev === held.dev && onDisk.ino === held.ino) {
+      try {
+        fs.unlinkSync(resolved);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+    }
+  }
+}
+
+export function sanitizeHtmlCommentText(value: string): string {
+  let s = String(value ?? "");
+  for (;;) {
+    const next = s.replace(/<!--[\s\S]*?-->/g, "").replace(/<!--|-->/g, "");
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/<!/g, "< !").replace(/-->/g, "-- >");
+}
 export function parseObject(text: string): Record<string, unknown> {
   const trimmed = text
     .trim()

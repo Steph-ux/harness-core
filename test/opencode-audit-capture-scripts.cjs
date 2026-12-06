@@ -91,6 +91,9 @@ module.exports = async ({ assert, jiti }) => {
     assert.throws(() => assertNotRoot("0x4dd", "0x00"), /desktop is not a subject/);
     assert.doesNotThrow(() => assertNotRoot("0x4dd", "Firefox"));
     assert.doesNotThrow(() => assertNotRoot("0x4dd", "1246"));
+    assert.throws(() => assertNotRoot("", "0x123"), /desktop is not a subject/);
+    assert.throws(() => assertNotRoot("0x4dd", "root"), /desktop is not a subject/);
+    assert.throws(() => assertNotRoot("0x4dd", "ROOT"), /desktop is not a subject/);
 
     assert.equal(
       selectWindowById([{ id: "1245", title: "Root" }], "0x4dd").title,

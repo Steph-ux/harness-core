@@ -9,7 +9,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { assertPlainPath, atomicWrite, hash, redactText, resolveNodeExecutable } from "./util";
+import {
+  assertPlainPath,
+  atomicWrite,
+  hash,
+  redactText,
+  resolveNodeExecutable,
+  withFileLock,
+} from "./util";
 import { expandSecurityTerms, SECURITY_SHORT_TERMS, toolNote } from "./tool-catalog";
 
 export type ToolLanguage = "mjs" | "py" | "sh";
@@ -528,22 +535,19 @@ export class ToolRegistry {
     return value;
   }
   private mutate<T>(fn: (state: RegistryState) => T): T {
-    assertPlainPath(this.lock);
-    let fd: number;
-    try { fd = fs.openSync(this.lock, "wx", 0o600); }
-    catch { throw new Error("Tool registry busy; retry instead of removing the lock"); }
-    try {
-      const current = this.read();
-      const result = fn(current);
-      if (current.revisions.length > MAX_REVISIONS)
-        throw new Error("Tool registry at capacity; prune old candidates");
-      this.cliCache = null;
-      atomicWrite(this.index, JSON.stringify(current, null, 2) + "\n");
-      return result;
-    } finally {
-      fs.closeSync(fd);
-      fs.unlinkSync(this.lock);
-    }
+    return withFileLock(
+      this.lock,
+      () => {
+        const current = this.read();
+        const result = fn(current);
+        if (current.revisions.length > MAX_REVISIONS)
+          throw new Error("Tool registry at capacity; prune old candidates");
+        this.cliCache = null;
+        atomicWrite(this.index, JSON.stringify(current, null, 2) + "\n");
+        return result;
+      },
+      "Tool registry busy; retry instead of removing the lock",
+    );
   }
   private verifyFile(item: ToolRevision): void {
     assertPlainPath(item.file);

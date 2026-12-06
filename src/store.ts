@@ -799,7 +799,7 @@ export class KnowledgeStore implements StorePort {
     const out: Record<string, unknown>[] = [];
     for (const row of this.db
       .prepare(
-        `SELECT detail FROM audit_log WHERE scope=? AND event='capture' AND json_valid(detail)=1 AND json_extract(detail,'$.observationId') IN (${placeholders}) ORDER BY id DESC`,
+        `SELECT detail FROM audit_log WHERE scope=? AND event='capture' AND json_valid(detail)=1 AND json_extract(detail,'$.observationId') IN (${placeholders}) ORDER BY id DESC LIMIT 200`,
       )
       .all(scope, ...ids)) {
       try {
@@ -825,6 +825,39 @@ export class KnowledgeStore implements StorePort {
       if (typeof row.name === "string" && row.name) out.push(row.name);
     }
     return out;
+  }
+  loadedSkillToolsForSession(scope: string, sessionId: string): string[] {
+    this.open();
+    scopeCheck(scope);
+    idCheck(sessionId);
+    const found = new Set<string>();
+    for (const row of this.db
+      .prepare(
+        "SELECT tool, input FROM observations WHERE scope=? AND session_id=? AND success=1 AND tool IN ('skill','cyber_method') ORDER BY rowid DESC LIMIT 200",
+      )
+      .all(scope, sessionId)) {
+      try {
+        const parsed = JSON.parse(String(row.input ?? "{}")) as Record<
+          string,
+          unknown
+        >;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+          continue;
+        if (row.tool === "skill") {
+          const id = String(parsed.id ?? parsed.name ?? "");
+          if (id) found.add(id);
+        } else if (row.tool === "cyber_method" && parsed.action === "load") {
+          const name = String(parsed.name ?? "");
+          if (name) {
+            found.add(name);
+            found.add(`harness.learned.${name}`);
+          }
+        }
+      } catch {
+        /* ignore malformed observation input JSON */
+      }
+    }
+    return [...found];
   }
   knowledgeCounts(scope: string): { active: number; pending: number } {
     this.open();

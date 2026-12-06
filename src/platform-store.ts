@@ -437,6 +437,11 @@ export class PlatformStore {
           "DELETE FROM session_missions WHERE scope=? AND mission_id=?",
         )
         .run(scope, id);
+      this.db
+        .prepare(
+          "UPDATE approvals SET status='denied',decided=?,decided_by='mission-closed' WHERE scope=? AND mission_id=? AND status='pending'",
+        )
+        .run(now(), scope, id);
       const closed = this.mission(scope, id);
       this.index(scope, id, "mission", closed.title, json(closed), `cyber://mission/${id}`, id);
       return closed;
@@ -550,7 +555,7 @@ export class PlatformStore {
     };
   }
 
-  approvals(scope: string, status?: string, limit = 50) {
+  approvals(scope: string, status?: string, limit = 50, missionId?: string) {
     this.open(scope);
     if (
       status !== undefined &&
@@ -559,17 +564,23 @@ export class PlatformStore {
       throw new Error("Invalid approval status");
     if (!Number.isInteger(limit) || limit < 1 || limit > 200)
       throw new Error("Invalid limit");
-    const rows = status
-      ? this.db
-          .prepare(
-            "SELECT id FROM approvals WHERE scope=? AND status=? ORDER BY created DESC LIMIT ?",
-          )
-          .all(scope, status, limit)
-      : this.db
-          .prepare(
-            "SELECT id FROM approvals WHERE scope=? ORDER BY created DESC LIMIT ?",
-          )
-          .all(scope, limit);
+    if (missionId !== undefined) identifier(missionId);
+    const clauses = ["scope=?"];
+    const params: (string | number)[] = [scope];
+    if (status) {
+      clauses.push("status=?");
+      params.push(status);
+    }
+    if (missionId) {
+      clauses.push("mission_id=?");
+      params.push(missionId);
+    }
+    params.push(limit);
+    const rows = this.db
+      .prepare(
+        `SELECT id FROM approvals WHERE ${clauses.join(" AND ")} ORDER BY created DESC LIMIT ?`,
+      )
+      .all(...params);
     return rows.map((row) => this.approval(scope, String(row.id)));
   }
 

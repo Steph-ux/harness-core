@@ -11,7 +11,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Observation, SkillProposal, SkillRevision, StorePort } from "./types";
-import { assertPlainPath, atomicWrite, json, redact, redactText } from "./util";
+import {
+  assertPlainPath,
+  atomicWrite,
+  json,
+  redact,
+  redactText,
+  sanitizeHtmlCommentText,
+  withFileLock,
+} from "./util";
 
 export interface LessonSnapshot {
   sessionId: string;
@@ -132,38 +140,49 @@ OBSERVATIONS:
 }
 
 function extractFirstJsonObject(raw: string): unknown {
-  let cursor = raw.indexOf("{");
-  while (cursor >= 0) {
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let i = cursor; i < raw.length; i += 1) {
-      const ch = raw[i];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (ch === "\\") escaped = true;
-        else if (ch === '"') inString = false;
-        continue;
-      }
-      if (ch === '"') {
-        inString = true;
-        continue;
-      }
-      if (ch === "{") depth += 1;
-      else if (ch === "}") {
-        depth -= 1;
-        if (depth === 0) {
-          const slice = raw.slice(cursor, i + 1);
-          try {
-            return JSON.parse(slice);
-          } catch {
-            break;
+  const bounded = raw.length > 200_000 ? raw.slice(0, 200_000) : raw;
+  const stack: number[] = [];
+  let inString = false;
+  let escaped = false;
+  let parseAttempts = 0;
+  let firstValid: unknown = undefined;
+  let hasValid = false;
+  for (let i = 0; i < bounded.length; i += 1) {
+    const ch = bounded[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      stack.push(i);
+    } else if (ch === "}" && stack.length > 0) {
+      const start = stack.pop()!;
+      if (parseAttempts < 32) {
+        parseAttempts += 1;
+        try {
+          const parsed = JSON.parse(bounded.slice(start, i + 1)) as any;
+          if (!hasValid && parsed && typeof parsed === "object") {
+            firstValid = parsed;
+            hasValid = true;
           }
+          if (
+            Array.isArray(parsed?.knowledge) &&
+            Array.isArray(parsed?.skills)
+          )
+            return parsed;
+        } catch {
+          /* ignore non-JSON balanced braces */
         }
       }
     }
-    cursor = raw.indexOf("{", cursor + 1);
   }
+  if (hasValid) return firstValid;
   throw new Error("The extractor did not answer with JSON");
 }
 
@@ -235,6 +254,7 @@ export function applyLessonProposal(
   skills: { propose(scope: string, proposal: SkillProposal): unknown },
   scope: string,
   proposal: LessonProposal,
+  sessionId?: string,
 ): LessonOutcome {
   const rejected: string[] = [];
   const analysis: LessonProposal["analysis"] = {
@@ -247,7 +267,13 @@ export function applyLessonProposal(
   for (const category of ANALYSIS_CATEGORIES) {
     for (const item of proposal.analysis[category] ?? []) {
       try {
-        store.evidence(scope, item.evidence);
+        const proofs = store.evidence(scope, item.evidence);
+        if (
+          typeof sessionId === "string" &&
+          sessionId.trim() &&
+          proofs.some((obs) => obs.sessionId !== sessionId)
+        )
+          throw new Error("Analysis evidence must belong to the extracted session");
         analysis[category].push(item);
       } catch (error) {
         rejected.push(redactText(String(error)));
@@ -314,9 +340,7 @@ export function publishToolImprovements(
   const endMarker = `<!-- /harness-improvements ${sessionId} -->`;
   const lines = items
     .map((item: { lesson: string }) => {
-      const sanitized = redactText(item.lesson)
-        .replace(/<!--[\s\S]*?-->/g, "")
-        .replace(/<!--|-->/g, "")
+      const sanitized = sanitizeHtmlCommentText(redactText(item.lesson))
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, 500);
@@ -325,22 +349,26 @@ export function publishToolImprovements(
     .filter(Boolean);
   if (!lines.length) return;
   const section = `${marker}\n## Améliorations proposées (${sessionId})\n${lines.join("\n")}\n${endMarker}\n`;
-  let current = "";
-  if (fs.existsSync(lessons)) {
-    const stat = fs.statSync(lessons);
-    if (!stat.isFile()) throw new Error("Lessons journal is not a regular file");
-    current = fs.readFileSync(lessons, "utf8");
-  }
-  const start = current.indexOf(marker);
-  let next: string;
-  if (start >= 0) {
-    const stop = current.indexOf(endMarker, start);
-    if (stop < 0) return;
-    const tail = current.slice(stop + endMarker.length).replace(/^\n/, "");
-    next = current.slice(0, start) + section + tail;
-  } else {
-    next =
-      (current && !current.endsWith("\n") ? current + "\n" : current) + section;
-  }
-  if (next !== current) atomicWrite(lessons, next);
+  withFileLock(`${lessons}.lock`, () => {
+    let current = "";
+    if (fs.existsSync(lessons)) {
+      const stat = fs.statSync(lessons);
+      if (!stat.isFile()) throw new Error("Lessons journal is not a regular file");
+      if (stat.size > 5 * 1024 * 1024)
+        throw new Error("Lessons journal exceeds maximum size");
+      current = fs.readFileSync(lessons, "utf8");
+    }
+    const start = current.indexOf(marker);
+    let next: string;
+    if (start >= 0) {
+      const stop = current.indexOf(endMarker, start);
+      if (stop < 0) return;
+      const tail = current.slice(stop + endMarker.length).replace(/^\n/, "");
+      next = current.slice(0, start) + section + tail;
+    } else {
+      next =
+        (current && !current.endsWith("\n") ? current + "\n" : current) + section;
+    }
+    if (next !== current) atomicWrite(lessons, next);
+  });
 }

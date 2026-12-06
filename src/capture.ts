@@ -104,13 +104,15 @@ export function assertNotRoot(rootId: string, targetId: string): void {
   const root = String(rootId ?? "").trim().toLowerCase();
   const target = String(targetId ?? "").trim().toLowerCase();
   if (!target) throw new Error("A capture needs a window");
+  if (!root || target === "root")
+    throw new Error("The desktop is not a subject of a capture");
   const rootNum = parseWindowId(root);
   const targetNum = parseWindowId(target);
   if (targetNum !== null && targetNum === 0n)
     throw new Error("The desktop is not a subject of a capture");
   if (rootNum !== null && targetNum !== null && rootNum === targetNum)
     throw new Error("The desktop is not a subject of a capture");
-  if (root && root === target)
+  if (root === target)
     throw new Error("The desktop is not a subject of a capture");
 }
 

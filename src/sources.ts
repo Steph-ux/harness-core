@@ -119,6 +119,46 @@ function assertSafeHostname(hostname: string): boolean {
 }
 const normPath = (p: string) =>
   process.platform === "win32" ? p.toLowerCase() : p;
+export function stripHtmlTagsAndBlocks(html: string): string {
+  const out: string[] = [];
+  const lower = html.toLowerCase();
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      out.push(html.slice(i));
+      break;
+    }
+    if (lt > i) out.push(html.slice(i, lt));
+    const tagBlock =
+      lower.startsWith("<script", lt) && /[\s>/]/.test(lower[lt + 7] ?? "")
+        ? "</script>"
+        : lower.startsWith("<style", lt) && /[\s>/]/.test(lower[lt + 6] ?? "")
+          ? "</style>"
+          : null;
+    if (tagBlock) {
+      const openEnd = html.indexOf(">", lt + 1);
+      if (openEnd < 0) {
+        out.push(" ");
+        break;
+      }
+      const closeIdx = lower.indexOf(tagBlock, openEnd + 1);
+      out.push(" ");
+      if (closeIdx < 0) break;
+      const closeEnd = html.indexOf(">", closeIdx + tagBlock.length - 1);
+      i = closeEnd < 0 ? html.length : closeEnd + 1;
+      continue;
+    }
+    const gt = html.indexOf(">", lt + 1);
+    if (gt < 0) {
+      out.push(html.slice(lt));
+      break;
+    }
+    out.push(" ");
+    i = gt + 1;
+  }
+  return out.join("");
+}
 export interface SourceSyncOptions {
   roots?: string[];
   allowedRoot?: string;
@@ -333,9 +373,7 @@ export class SourceSynchronizer {
       signal.throwIfAborted();
       let body = Buffer.concat(parts).toString("utf8");
       if (/text\/html/i.test(response.headers.get("content-type") ?? ""))
-        body = body
-          .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
-          .replace(/<[^>]*>/g, " ");
+        body = stripHtmlTagsAndBlocks(body);
       const text = plainText(body);
       const docs = text.trim()
         ? [{ uri: spec.location, title: id, text }]

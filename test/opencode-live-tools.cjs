@@ -536,6 +536,18 @@ module.exports = async ({ assert, jiti }) => {
     } finally {
       process.env.PATH = savedPathMcp;
     }
+
+    // Wave 4.14 regression: ToolRegistry.mutate recovers from dead-PID .lock + .lock.recover
+    const regLock = path.join(state, "capabilities", ".lock");
+    fs.writeFileSync(regLock, JSON.stringify({ pid: 99999999, createdAt: Date.now() }), { mode: 0o600 });
+    fs.writeFileSync(`${regLock}.recover`, JSON.stringify({ pid: 99999998, createdAt: Date.now() }), { mode: 0o600 });
+    const recoveredTool = registry.propose(scope, {
+      name: "lock-recover-check",
+      description: "Verify ToolRegistry lock recovery after crash.",
+      language: "mjs",
+      source: "console.log('ok');\n",
+    });
+    assert.equal(recoveredTool.name, "lock-recover-check", "ToolRegistry recovers stale lock + recover sentinel");
   } finally {
     await unloadPlugins();
     if (originalPath === undefined) delete process.env.PATH;

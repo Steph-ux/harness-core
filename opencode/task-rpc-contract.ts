@@ -137,8 +137,13 @@ export function buildTaskTreeSnapshot(params: {
 }): TaskTreeSnapshot {
   const maxNodes = Math.max(1, params.maxNodes ?? 24);
   const flat: TaskTreeSnapshotNode[] = [];
+  const visited = new Set<string>();
+  const MAX_TREE_DEPTH = 12;
   const walk = (nodes: readonly TaskNode[], depth: number) => {
+    if (depth > MAX_TREE_DEPTH) return;
     for (const node of nodes) {
+      if (!node || typeof node.id !== "string" || visited.has(node.id)) continue;
+      visited.add(node.id);
       flat.push({
         id: sanitizeTerminalText(node.id, 128),
         title: sanitizeTerminalText(node.title, 160),
@@ -163,9 +168,21 @@ export function buildTaskTreeSnapshot(params: {
     else pending += 1;
   }
 
-  // Prioritize active/open branches near the top if tree exceeds maxNodes,
-  // while preserving natural hierarchical order of the kept prefix.
-  const kept = flat.slice(0, maxNodes);
+  let kept = flat;
+  if (flat.length > maxNodes) {
+    const activeIndices: number[] = [];
+    const completedIndices: number[] = [];
+    for (let i = 0; i < flat.length; i += 1) {
+      if (flat[i].status === "completed") completedIndices.push(i);
+      else activeIndices.push(i);
+    }
+    const keptSet = new Set<number>(activeIndices.slice(0, maxNodes));
+    const remaining = maxNodes - keptSet.size;
+    if (remaining > 0) {
+      for (const idx of completedIndices.slice(-remaining)) keptSet.add(idx);
+    }
+    kept = flat.filter((_, idx) => keptSet.has(idx));
+  }
   return {
     version: 1,
     missionId: params.mission ? sanitizeTerminalText(params.mission.id, 128) : null,

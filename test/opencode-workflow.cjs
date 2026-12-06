@@ -530,6 +530,35 @@ module.exports = async ({ assert, jiti, skip }) => {
       /already settled/,
       "cleanup result rejects terminal completed state clearly",
     );
+    const deadCleanup = workflow.cleanupPlan(
+      scope,
+      snapshot.snapshot.id,
+      "Cleanup whose supervisor vanished before writing .result.json",
+      [process.execPath, "-e", "process.exit(0)"],
+      [process.execPath, "-e", "process.exit(1)"],
+    );
+    const deadRec = registry.prepare(scope, "ses_dead", "true", work, 5000);
+    const deadStored = registry.add({ ...deadRec, pid: 2147483647 });
+    workflow.cleanupStarted(scope, deadCleanup.id, deadStored.id, false);
+    const deadResult = JSON.parse((await call("cyber_cleanup", { action: "result", id: deadCleanup.id })).content);
+    assert.equal(
+      deadResult.status,
+      "failed",
+      "cyber_cleanup result settles dead/unknown process without .result.json as failed instead of deadlocking",
+    );
+    const cleanSupPlan = workflow.cleanupPlan(
+      scope,
+      snapshot.snapshot.id,
+      "Supersede dead cleanup so workflow closingGate stays clear",
+      [process.execPath, "-e", "process.exit(0)"],
+      [process.execPath, "-e", "process.exit(1)"],
+    );
+    const okRun = registry.prepare(scope, "ses_sup", "true", work, 5000);
+    const okVer = registry.prepare(scope, "ses_sup", "false", work, 5000);
+    workflow.cleanupStarted(scope, cleanSupPlan.id, registry.add({ ...okRun, pid: 2147483647 }).id, false);
+    workflow.cleanupResult(scope, cleanSupPlan.id, okRun.id, true);
+    workflow.cleanupStarted(scope, cleanSupPlan.id, registry.add({ ...okVer, pid: 2147483647 }).id, true);
+    workflow.cleanupResult(scope, cleanSupPlan.id, okVer.id, true);
     const samePos = obs("obs-cap-same", "POSITIF résultat observé", "ses_verifier");
     assert.throws(
       () =>

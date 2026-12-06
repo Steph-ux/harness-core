@@ -2093,6 +2093,33 @@ module.exports = async ({ assert, jiti, modules }) => {
       notes: "JPEG ok",
     });
     assert.doesNotThrow(() => dagW.assertCurrentReport(dagScope, mDag.id));
+    // Wave 3.10 regression: changes-required & registerReport reset COMPLETED report node back to PENDING
+    const qaPkgLease = dagP.claim(dagScope, mDag.id, "qa-packaging", "code-agent");
+    dagP.finish(dagScope, mDag.id, "qa-packaging", qaPkgLease, [
+      { role: "code-agent", status: "completed", summary: "ok", evidence: [dagOk.id] },
+    ]);
+    const rptLease = dagP.claim(dagScope, mDag.id, "report", "report-agent");
+    dagP.finish(dagScope, mDag.id, "report", rptLease, [
+      { role: "report-agent", status: "completed", summary: "ok", evidence: [dagOk.id] },
+    ]);
+    assert.equal(dagP.mission(dagScope, mDag.id).nodes.find((n) => n.id === "report")?.state, "COMPLETED");
+    dagW.reviewReport(dagScope, dagSnap.snapshot.id, {
+      pagesReviewed: [1],
+      decision: "changes-required",
+      reviewer: "op",
+      notes: "Fix layout",
+    });
+    assert.equal(
+      dagP.mission(dagScope, mDag.id).nodes.find((n) => n.id === "report")?.state,
+      "PENDING",
+      "changes-required review resets COMPLETED report node back to PENDING",
+    );
+    dagW.reviewReport(dagScope, dagSnap.snapshot.id, {
+      pagesReviewed: [1],
+      decision: "approved",
+      reviewer: "op",
+      notes: "JPEG ok",
+    });
 
     // publishCapitalizationJournal guards (missing dir, symlinked file, HTML marker escaping)
     const capFile = path.join(dagDir, "cap.js");
@@ -2227,6 +2254,18 @@ module.exports = async ({ assert, jiti, modules }) => {
         "cleared session pin falls back to active_missions without crashing",
       );
       const mFreshActive = dagP.createMission(dagScope, "Next mission after close", "example.test only");
+      const freshApproval = dagP.requestApproval(dagScope, mFreshActive.id, "write", "pending on fresh", "agent");
+      assert.equal(
+        dagP.approvals(dagScope, "pending", 50, mClosedPin.id).length,
+        0,
+        "closeMission auto-cancels pending approvals of closed mission",
+      );
+      assert.deepEqual(
+        dagP.approvals(dagScope, "pending", 50, mFreshActive.id).map((a) => a.id),
+        [freshApproval.id],
+        "approvals() isolates pending approvals per missionId",
+      );
+      dagP.decideApproval(dagScope, freshApproval.id, false, "operator");
       assert.equal(
         dagP.active(dagScope, "ses_pin_close")?.id,
         mFreshActive.id,

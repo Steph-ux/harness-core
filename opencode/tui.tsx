@@ -19,15 +19,40 @@ export default Plugin.define({
     const [snapshot, setSnapshot] = createSignal<TaskTreeSnapshot | null>(null);
     const [error, setError] = createSignal<string | null>(null);
     let inFlight: Promise<void> | undefined;
+    let inMenu = false;
     let disposed = false;
+
+    const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(label)), ms);
+        promise.then(
+          (val) => {
+            clearTimeout(timer);
+            resolve(val);
+          },
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+        );
+      });
 
     const refresh = () => {
       if (inFlight || disposed) return inFlight ?? Promise.resolve();
       inFlight = (async () => {
         try {
-          const next = (await context.client
-            .rpc(HarnessTasks)
-            .snapshot({})) as TaskTreeSnapshot;
+          const raw = await withTimeout(
+            context.client.rpc(HarnessTasks).snapshot({}),
+            8000,
+            "Task tree RPC timed out",
+          );
+          if (
+            !raw ||
+            typeof raw !== "object" ||
+            !Array.isArray((raw as TaskTreeSnapshot).nodes)
+          )
+            throw new Error("Invalid task tree response");
+          const next = raw as TaskTreeSnapshot;
           if (!disposed) {
             setSnapshot(next);
             setError(null);
@@ -48,11 +73,14 @@ export default Plugin.define({
     };
 
     const exportMaps = async (): Promise<TaskTreeExportResult> => {
+      if (disposed)
+        return { mdPath: null, ctdPath: null, error: "Panel disposed" };
       try {
         const res = (await context.client
           .rpc(HarnessTasks)
           .export({})) as TaskTreeExportResult;
         await refresh();
+        if (disposed) return res;
         if (res.error) {
           context.ui.toast.show({
             title: "Coverage tree",
@@ -72,25 +100,29 @@ export default Plugin.define({
           err instanceof Error
             ? sanitizeTerminalText(err.message, 120)
             : "Export failed";
-        context.ui.toast.show({
-          title: "Coverage tree",
-          message,
-          variant: "error",
-        });
+        if (!disposed) {
+          context.ui.toast.show({
+            title: "Coverage tree",
+            message,
+            variant: "error",
+          });
+        }
         return { mdPath: null, ctdPath: null, error: message };
       }
     };
 
     const openInCherryTree = async () => {
       const exported = await exportMaps();
+      if (disposed || exported.error) return;
       const target = exported.ctdPath ?? snapshot()?.ctdPath;
       if (!target) return;
       try {
-        const child = spawn("cherrytree", [target], {
+        const child = spawn("cherrytree", ["--", target], {
           detached: true,
           stdio: "ignore",
         });
         child.once("error", (err) => {
+          if (disposed) return;
           context.ui.toast.show({
             title: "CherryTree",
             message: sanitizeTerminalText(err.message, 100),
@@ -99,6 +131,7 @@ export default Plugin.define({
         });
         child.unref();
       } catch (err) {
+        if (disposed) return;
         context.ui.toast.show({
           title: "CherryTree",
           message:
@@ -111,17 +144,26 @@ export default Plugin.define({
     };
 
     const openMenu = async () => {
-      const choice = await context.ui.dialog.select({
-        title: "Coverage Tree",
-        options: [
-          { title: "Refresh task tree", value: "refresh" },
-          { title: "Sync couverture.md + couverture.ctd", value: "export" },
-          { title: "Open couverture.ctd in CherryTree", value: "open" },
-        ],
-      });
-      if (choice === "refresh") await refresh();
-      else if (choice === "export") await exportMaps();
-      else if (choice === "open") await openInCherryTree();
+      if (disposed || inMenu) return;
+      inMenu = true;
+      try {
+        const choice = await context.ui.dialog.select({
+          title: "Coverage Tree",
+          options: [
+            { title: "Refresh task tree", value: "refresh" },
+            { title: "Sync couverture.md + couverture.ctd", value: "export" },
+            { title: "Open couverture.ctd in CherryTree", value: "open" },
+          ],
+        });
+        if (disposed) return;
+        if (choice === "refresh") await refresh();
+        else if (choice === "export") await exportMaps();
+        else if (choice === "open") await openInCherryTree();
+      } catch {
+        /* Dialog cancelled or closed. */
+      } finally {
+        inMenu = false;
+      }
     };
 
     const TaskTreePanel = () => (
@@ -218,6 +260,7 @@ export default Plugin.define({
 
     void refresh();
     const timer = setInterval(() => void refresh(), REFRESH_INTERVAL_MS);
+    (timer as { unref?: () => void }).unref?.();
 
     return () => {
       disposed = true;
