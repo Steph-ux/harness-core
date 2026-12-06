@@ -350,6 +350,7 @@ module.exports = async ({ assert, jiti }) => {
   await fixture.hooks.get("context")(richEvent);
   const richText = richEvent.system.find((block) => block.text.startsWith("Continuity.")).text;
   assert.ok(richText.includes(mission.id), "the active mission travels");
+  assert.ok(richText.includes("cyber_mission action=create"), "open mission clarifies switching to a new target via create");
   assert.ok(richText.includes("WAITING_APPROVAL") || richText.includes("Waiting"), "a pending scope is never shown as approved");
   assert.ok(richText.includes(approval.id), "pending approvals travel in compact text");
   assert.ok(chunks.some((chunk) => richText.includes(chunk.id)), "recalled references travel in compact text");

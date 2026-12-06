@@ -2053,7 +2053,7 @@ export default {
       editor.add({
         name: "cyber_mission",
         description:
-          "Drive an engagement: declare its scope, have it approved, take the stages in order and record what each one produced. The scope is a gate: nothing is dispatched before the operator approves it.",
+          "Drive an engagement: declare its scope, have it approved, take the stages in order and record what each one produced. The scope is a gate: nothing is dispatched before the operator approves it. If the operator introduces a new unrelated target while a prior mission is still open, call action=create directly to switch the active mission cleanly (the prior mission stays preserved).",
         input: {
           type: "object",
           properties: {
