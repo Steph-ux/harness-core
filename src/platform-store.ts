@@ -1457,18 +1457,31 @@ export class PlatformStore {
       throw new Error(
         "Verification requires fresh observations for the current validation",
       );
-    if (
-      proofs.some(
-        (o) =>
-          !o.success ||
-          o.sessionId !== sessionId ||
-          finding.evidence.includes(o.id) ||
-          initial.some((old) => old.sessionId === o.sessionId),
-      )
-    )
+    const failed = proofs.find((o) => !o.success);
+    if (failed)
       throw new Error(
-        "Verification requires fresh successful observations from a distinct session",
+        `Verification requires successful observations (${failed.id} failed)`,
       );
+    const reused = proofs.find((o) => finding.evidence.includes(o.id));
+    if (reused)
+      throw new Error(
+        `Verification requires fresh observations not already cited in finding evidence (${reused.id})`,
+      );
+    const foreign = proofs.find((o) => o.sessionId !== sessionId);
+    if (foreign)
+      throw new Error(
+        `Verification must be attested from the same independent session that produced the check observations (caller session ${sessionId} !== observation ${foreign.id} session ${foreign.sessionId})`,
+      );
+    const sameAsInitial = proofs.find((o) =>
+      initial.some((old) => old.sessionId === o.sessionId),
+    );
+    if (sameAsInitial)
+      throw new Error(
+        `Verification requires observations from a distinct session than the initial finding evidence (observation ${sameAsInitial.id} shares session ${sameAsInitial.sessionId})`,
+      );
+    const declared = finding.checks
+      .map((e) => `${e.purpose}:${JSON.stringify(e.contains.slice(0, 80))}`)
+      .join(", ");
     for (const c of checks) {
       if (
         typeof c.contains !== "string" ||
@@ -1485,7 +1498,7 @@ export class PlatformStore {
         )
       )
         throw new Error(
-          "Verification does not test the finding's declared criterion",
+          `Verification does not test the finding's declared criterion (got ${c.purpose}:${JSON.stringify(c.contains.slice(0, 80))}; declared: ${declared})`,
         );
     }
     for (const expected of finding.checks) {
@@ -1496,7 +1509,7 @@ export class PlatformStore {
         )
       )
         throw new Error(
-          "Verification must cover every declared criterion of the finding",
+          `Verification must cover every declared criterion of the finding (missing ${expected.purpose}:${JSON.stringify(expected.contains.slice(0, 80))})`,
         );
     }
     // The controls are compared by their output, not only by the

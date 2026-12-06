@@ -1766,7 +1766,7 @@ export default {
       editor.add({
         name: "cyber_verification",
         description:
-          "Bind fresh reproduction and negative-control observations from this independent session to the finding revision.",
+          "Bind fresh reproduction and negative-control observations to the finding revision. Must be called from the SAME independent session (e.g. verification subagent) that produced the check observations, distinct from the initial finding evidence session. Provide separate observations with different outputs for reproduction vs negative-control, matching every declared finding.checks purpose and exact contains string.",
         input: {
           type: "object",
           properties: {

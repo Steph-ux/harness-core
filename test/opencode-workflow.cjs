@@ -213,6 +213,56 @@ module.exports = async ({ assert, jiti, skip }) => {
         platform.verificationPayload(
           scope,
           finding.id,
+          "ses_original",
+          checks,
+        ),
+      /same independent session/,
+    );
+    const vf = obs(
+      "obs-verify-failed",
+      "POSITIF résultat observé",
+      "ses_verifier",
+      false,
+    );
+    assert.throws(
+      () =>
+        platform.verificationPayload(scope, finding.id, "ses_verifier", [
+          { ...checks[0], observationId: vf.id },
+          checks[1],
+        ]),
+      /requires successful observations/,
+    );
+    const sameA = obs(
+        "obs-same-session-a",
+        "POSITIF résultat observé",
+        "ses_original",
+      ),
+      sameB = obs(
+        "obs-same-session-b",
+        "NEGATIF témoin observé",
+        "ses_original",
+      );
+    assert.throws(
+      () =>
+        platform.verificationPayload(scope, finding.id, "ses_original", [
+          { ...checks[0], observationId: sameA.id },
+          { ...checks[1], observationId: sameB.id },
+        ]),
+      /distinct session than the initial finding evidence/,
+    );
+    assert.throws(
+      () =>
+        platform.verificationPayload(scope, finding.id, "ses_verifier", [
+          { ...checks[0], contains: "résultat observé" },
+          checks[1],
+        ]),
+      /declared criterion.*declared:/,
+    );
+    assert.throws(
+      () =>
+        platform.verificationPayload(
+          scope,
+          finding.id,
           "ses_verifier",
           checks.map((c) => ({ ...c, contains: "unrelated output" })),
         ),
