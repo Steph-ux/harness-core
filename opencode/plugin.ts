@@ -388,6 +388,7 @@ export default {
     // extracted now.
     const lessonChecked = new Map<string, number>();
     let lessonRunning = false;
+    let lastActiveScope: string | undefined;
 
     function sessionSnapshot(scope: string, sessionID: string) {
       const observations = knowledge.observationsForSession(
@@ -621,6 +622,7 @@ export default {
       const scope = scopeFor(directory);
       scopeCache.set(sessionID, scope);
       sessionCwd.set(sessionID, directory);
+      lastActiveScope = scope;
       return scope;
     }
 
@@ -967,6 +969,8 @@ export default {
                 title: mission.title,
                 boundaries: mission.boundaries,
                 state: mission.state,
+                ...(mission.createdAt ? { createdAt: mission.createdAt } : {}),
+                isolated: platform.hasPriorMissions(scope, mission.id),
                 ...(mission.closed ? { closed: mission.closed } : {}),
                 stages: mission.nodes.map(({ id, state }: any) => ({
                   id,
@@ -1422,19 +1426,14 @@ export default {
           });
         }
       }
-      const scopes = new Set<string>([
-        ...scopeCache.values(),
-        scopeFor(instanceCwd),
-      ]);
+      const activeScope = lastActiveScope ?? scopeFor(instanceCwd);
       const wanted = new Map<
         string,
         { scope: string; entry: ReturnType<typeof skills.active>[number] }
       >();
-      for (const scope of scopes) {
-        for (const entry of skills.active(scope)) {
-          const id = `${LEARNED_PREFIX}${entry.revision.name}`;
-          if (!wanted.has(id)) wanted.set(id, { scope, entry });
-        }
+      for (const entry of skills.active(activeScope)) {
+        const id = `${LEARNED_PREFIX}${entry.revision.name}`;
+        if (!wanted.has(id)) wanted.set(id, { scope: activeScope, entry });
       }
       for (const existing of editor.list()) {
         const id = String(existing.id ?? "");
@@ -1505,10 +1504,20 @@ export default {
         const rpcModule = "@opencode/plugin/rpc";
         const { Rpc } = await import(rpcModule);
         const def = Rpc.define(TASK_TREE_RPC_DEFINITION);
+        const resolveRpcScopeMission = async (input?: {
+          sessionId?: string | null;
+        }) => {
+          const sid =
+            typeof input?.sessionId === "string" && input.sessionId.trim()
+              ? input.sessionId.trim()
+              : undefined;
+          const scope = sid ? await scopeOf(sid) : scopeFor(instanceCwd);
+          const mission = platform.active(scope, sid);
+          return { scope, mission };
+        };
         disposeTaskRpc = await ctx.rpc.register(def, {
-          snapshot: async () => {
-            const scope = scopeFor(instanceCwd);
-            const mission = platform.active(scope);
+          snapshot: async (input?: { sessionId?: string | null }) => {
+            const { scope, mission } = await resolveRpcScopeMission(input);
             const missionId = mission?.id;
             const tasks = taskStore.list(scope, missionId);
             const tree = taskStore.tree(scope, missionId);
@@ -1533,9 +1542,8 @@ export default {
               ctdPath,
             });
           },
-          export: async () => {
-            const scope = scopeFor(instanceCwd);
-            const mission = platform.active(scope);
+          export: async (input?: { sessionId?: string | null }) => {
+            const { scope, mission } = await resolveRpcScopeMission(input);
             try {
               const res = exportCoverageMaps(
                 { platform, taskStore },
@@ -3230,6 +3238,41 @@ export default {
             const list = listWindows();
             return { content: JSON.stringify(list) };
           }
+          const hasValidPng = (buf: Buffer): boolean => {
+            if (
+              buf.length < 32 ||
+              buf[0] !== 0x89 ||
+              buf[1] !== 0x50 ||
+              buf[2] !== 0x4e ||
+              buf[3] !== 0x47 ||
+              buf[4] !== 0x0d ||
+              buf[5] !== 0x0a ||
+              buf[6] !== 0x1a ||
+              buf[7] !== 0x0a ||
+              buf.readUInt32BE(8) !== 13 ||
+              buf.subarray(12, 16).toString("ascii") !== "IHDR" ||
+              buf.readUInt32BE(16) <= 0 ||
+              buf.readUInt32BE(20) <= 0
+            )
+              return false;
+            let offset = 8;
+            let hasIdat = false;
+            let hasIend = false;
+            while (offset + 12 <= buf.length) {
+              const len = buf.readUInt32BE(offset);
+              const next = offset + 12 + len;
+              if (next > buf.length) return false;
+              const type = buf.subarray(offset + 4, offset + 8).toString("ascii");
+              if (type === "IDAT" && len > 0) hasIdat = true;
+              if (type === "IEND") {
+                if (len !== 0) return false;
+                hasIend = true;
+                break;
+              }
+              offset = next;
+            }
+            return hasIdat && hasIend;
+          };
           if (input.action === "evidence") {
             // The command runs in the terminal of the harness, on its own
             // display. The desktop of the operator is not touched, and neither
@@ -3285,14 +3328,30 @@ export default {
               title = cwd.startsWith(home)
                 ? "~" + cwd.slice(home.length)
                 : cwd;
-            const renderer = renderTrace(
-              shown.join("\n"),
-              dest,
-              title,
-              record.command,
-              cwd,
-            );
-            const image = fs.readFileSync(dest);
+            let renderer: string;
+            let image: Buffer;
+            try {
+              renderer = renderTrace(
+                shown.join("\n"),
+                dest,
+                title,
+                record.command,
+                cwd,
+              );
+              const destStat = fs.statSync(dest);
+              if (destStat.size < 32)
+                throw new Error("the evidence capture is empty or failed");
+              if (destStat.size > 25 * 1024 * 1024)
+                throw new Error("the evidence capture file exceeds 25 MB limit");
+              image = fs.readFileSync(dest);
+              if (!hasValidPng(image))
+                throw new Error("the evidence capture is not a valid PNG");
+            } catch (error) {
+              try {
+                fs.rmSync(dest, { force: true });
+              } catch {}
+              throw error;
+            }
             const link = {
               kind: "rendered-trace",
               processId: input.processId,
@@ -3312,27 +3371,15 @@ export default {
           if (input.action === "browser") {
             if (!input.observationId)
               throw new Error("a browser capture needs the observation it attests");
-            knowledge.evidence(scope, [input.observationId]);
+            const [proof] = knowledge.evidence(scope, [input.observationId]);
+            if (!proof.success)
+              throw new Error("A capture requires a successful observation");
             const name = captureName(
               input.observationId,
               `${input.label ?? "browser"}-${randomUUID().slice(0, 8)}`,
             );
             const root = captureRoot(scope, context.sessionID);
             const dest = captureDestination(root, name);
-            const hasValidPng = (buf: Buffer) =>
-              buf.length >= 24 &&
-              buf[0] === 0x89 &&
-              buf[1] === 0x50 &&
-              buf[2] === 0x4e &&
-              buf[3] === 0x47 &&
-              buf[4] === 0x0d &&
-              buf[5] === 0x0a &&
-              buf[6] === 0x1a &&
-              buf[7] === 0x0a &&
-              buf.readUInt32BE(8) === 13 &&
-              buf.subarray(12, 16).toString("ascii") === "IHDR" &&
-              buf.readUInt32BE(16) > 0 &&
-              buf.readUInt32BE(20) > 0;
             let isolated = false;
             let image: Buffer;
             try {
@@ -3340,29 +3387,74 @@ export default {
                 // Register an existing screenshot file as evidence.
                 const src = path.resolve(String(input.file));
                 assertPlainPath(src);
-                let stat: fs.Stats;
                 try {
-                  stat = fs.statSync(src);
+                  fs.statSync(src);
                 } catch {
                   throw new Error("the file does not exist: " + src);
                 }
-                if (!stat.isFile())
-                  throw new Error("the file is not a regular file: " + src);
-                if (stat.size > 25 * 1024 * 1024)
-                  throw new Error("the browser capture file exceeds 25 MB limit");
-                if (stat.size < 24)
-                  throw new Error("the file is not a valid PNG");
-                const header = Buffer.alloc(24);
-                const fd = fs.openSync(src, "r");
-                let bytesRead = 0;
+                const realSrc = fs.realpathSync.native(src);
+                const normPath = (p: string) =>
+                  process.platform === "win32" ? p.toLowerCase() : p;
+                const activeMission = platform.active(scope, context.sessionID);
+                const allowedRoots = [
+                  activeMission
+                    ? platform.missionRoot(scope, activeMission.id)
+                    : undefined,
+                  sessionCwd.get(context.sessionID),
+                  instanceCwd,
+                  root,
+                ].filter((v): v is string => Boolean(v));
+                const insideAllowedRoot = allowedRoots.some((allowed) => {
+                  try {
+                    const canonicalAllowed = fs.realpathSync.native(allowed);
+                    return (
+                      normPath(realSrc) === normPath(canonicalAllowed) ||
+                      normPath(realSrc).startsWith(
+                        normPath(canonicalAllowed) + path.sep,
+                      )
+                    );
+                  } catch {
+                    return false;
+                  }
+                });
+                if (!insideAllowedRoot)
+                  throw new Error(
+                    "the capture file is outside the engagement or workspace directory",
+                  );
+                const fd = fs.openSync(
+                  src,
+                  fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0),
+                );
+                let fileBuf: Buffer;
                 try {
-                  bytesRead = fs.readSync(fd, header, 0, 24, 0);
+                  const fdStat = fs.fstatSync(fd);
+                  if (!fdStat.isFile())
+                    throw new Error("the file is not a regular file: " + src);
+                  if (fdStat.size > 25 * 1024 * 1024)
+                    throw new Error("the browser capture file exceeds 25 MB limit");
+                  if (fdStat.size < 32)
+                    throw new Error("the file is not a valid PNG");
+                  fileBuf = Buffer.allocUnsafe(fdStat.size);
+                  let offset = 0;
+                  while (offset < fdStat.size) {
+                    const n = fs.readSync(
+                      fd,
+                      fileBuf,
+                      offset,
+                      fdStat.size - offset,
+                      null,
+                    );
+                    if (n <= 0) break;
+                    offset += n;
+                  }
+                  if (offset !== fdStat.size)
+                    throw new Error("the file is not a valid PNG");
                 } finally {
                   fs.closeSync(fd);
                 }
-                if (!hasValidPng(header.subarray(0, bytesRead)))
+                if (!hasValidPng(fileBuf))
                   throw new Error("the file is not a valid PNG");
-                fs.copyFileSync(src, dest);
+                fs.writeFileSync(dest, fileBuf, { mode: 0o600, flag: "wx" });
               } else if (input.port !== undefined) {
                 const port = Number(input.port);
                 if (!Number.isInteger(port) || port < 1 || port > 65535)
@@ -3431,7 +3523,9 @@ export default {
           assertNotRoot(rootId, input.window);
           if (!input.observationId)
             throw new Error("a capture needs the observation it attests");
-          knowledge.evidence(scope, [input.observationId]);
+          const [shotProof] = knowledge.evidence(scope, [input.observationId]);
+          if (!shotProof.success)
+            throw new Error("A capture requires a successful observation");
           const list = listWindows();
           const target = /^[0-9]+$/.test(input.window.trim())
             ? selectWindowById(list, input.window)

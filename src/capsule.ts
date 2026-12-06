@@ -66,6 +66,8 @@ export interface Capsule {
     title: string;
     boundaries: string;
     state: string;
+    createdAt?: string;
+    isolated?: boolean;
     /** Present when the operator closed the engagement before its stages ran. */
     closed?: { reason: string; timestamp: string };
     stages: { id: string; state: string }[];
@@ -217,6 +219,10 @@ export function capsule(
   } = {},
 ): Capsule {
   const missionId = options.mission?.id;
+  const missionCutoff =
+    options.mission?.isolated && options.mission.createdAt
+      ? Date.parse(options.mission.createdAt)
+      : Number.NaN;
   const scopedTasks = taskStore.list(scope, missionId);
   const wanted = [
     ...new Set(
@@ -266,6 +272,18 @@ export function capsule(
           status: "blocked" as const,
           reason: "Completion evidence is missing or unsuccessful",
         };
+      if (
+        Number.isFinite(missionCutoff) &&
+        evidence.some((id) => {
+          const ts = Date.parse(proofs.get(id)?.timestamp ?? "");
+          return !Number.isFinite(ts) || ts < missionCutoff;
+        })
+      )
+        return {
+          ...task,
+          status: "blocked" as const,
+          reason: "Completion evidence predates the active mission",
+        };
       return { ...task, evidence };
     })
     .filter((task): task is CapsuleTask => task !== undefined);
@@ -305,6 +323,11 @@ export function capsule(
     try {
       recent = knowledge
         .observationsForScope(scope, Math.min(obsLimit, 10))
+        .filter((item) => {
+          if (!Number.isFinite(missionCutoff)) return true;
+          const ts = Date.parse(item.timestamp ?? "");
+          return Number.isFinite(ts) && ts >= missionCutoff;
+        })
         .map((item) => ({
           id: item.id,
           tool: item.tool,
@@ -316,7 +339,11 @@ export function capsule(
       /* An empty scope has no prior observations. */
     }
   }
-  const proofList = [...proofs.values()];
+  const proofList = [...proofs.values()].filter((item) => {
+    if (!Number.isFinite(missionCutoff)) return true;
+    const ts = Date.parse(item.timestamp ?? "");
+    return Number.isFinite(ts) && ts >= missionCutoff;
+  });
   const mergedObservations = new Map<string, CapsuleObservation>();
   for (const item of proofList) mergedObservations.set(item.id, item);
   for (const item of recent) {

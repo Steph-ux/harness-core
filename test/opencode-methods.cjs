@@ -410,6 +410,25 @@ module.exports = async ({ assert, jiti }) => {
   });
   assert.equal(recoveredSkill.name, "methode-stale-lock", "stale dead-PID skill lock is recovered cleanly");
 
+  // Regression: dead-PID stale .lock.recover sentinel also recovers without permanent deadlock
+  fs.writeFileSync(
+    skillLock,
+    JSON.stringify({ pid: 99999999, createdAt: Date.now() }),
+    { mode: 0o600 },
+  );
+  fs.writeFileSync(
+    `${skillLock}.recover`,
+    JSON.stringify({ pid: 99999998, createdAt: Date.now() }),
+    { mode: 0o600 },
+  );
+  const recoveredLockRecover = skills.propose(scope, {
+    ...method,
+    name: "methode-stale-recover",
+    description: "Verify stale skill .lock.recover sentinel recovers cleanly.",
+    procedure: ["Read the target file.", "Check the expected token."],
+  });
+  assert.equal(recoveredLockRecover.name, "methode-stale-recover", "stale dead-PID .lock.recover sentinel is recovered cleanly");
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });

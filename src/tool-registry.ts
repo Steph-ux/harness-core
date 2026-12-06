@@ -5,6 +5,7 @@
  * sees an independently promoted tool without restarting its model.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -267,8 +268,69 @@ function invocationFromInput(input: unknown): unknown {
   if (Array.isArray(source.argv)) return source.argv;
   return source.command ?? source.cmd;
 }
+function invocationFromProof(proof: {
+  input?: unknown;
+  output?: string;
+  tool?: string;
+}): unknown {
+  const direct = invocationFromInput(proof?.input);
+  if (direct !== undefined) return direct;
+  const rec =
+    proof?.input && typeof proof.input === "object" && !Array.isArray(proof.input)
+      ? (proof.input as Record<string, unknown>)
+      : undefined;
+  const isProcessRead =
+    String(proof?.tool ?? "").trim().toLowerCase() === "cyber_process" &&
+    rec?.action === "read";
+  if (isProcessRead && typeof proof?.output === "string" && proof.output.trim()) {
+    try {
+      const parsed = JSON.parse(proof.output) as Record<string, unknown>;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        parsed.status === "succeeded" &&
+        parsed.exitCode === 0 &&
+        typeof parsed.command === "string" &&
+        parsed.command.trim()
+      )
+        return parsed.command;
+    } catch {
+      /* Ignore non-JSON cyber_process outputs. */
+    }
+  }
+  return undefined;
+}
+function isSafeInterpreterPath(rawRunner: string): boolean {
+  if (!rawRunner.includes("/") && !rawRunner.includes("\\")) return true;
+  if (rawRunner !== process.execPath && !path.isAbsolute(rawRunner)) return false;
+  if (rawRunner.split(/[\\/]/).includes("..")) return false;
+  if (rawRunner === process.execPath) return true;
+  const resolved = path.resolve(rawRunner);
+  const tmpDirs = [os.tmpdir(), "/tmp"].map((dir) => path.resolve(dir));
+  for (const tmp of tmpDirs) {
+    if (resolved === tmp || resolved.startsWith(tmp + path.sep)) return false;
+    try {
+      const realTmp = fs.realpathSync.native(tmp);
+      if (resolved === realTmp || resolved.startsWith(realTmp + path.sep))
+        return false;
+    } catch {}
+  }
+  return true;
+}
+function matchesToolLanguage(runner: string, language?: ToolLanguage): boolean {
+  if (!language) return true;
+  if (language === "py") return /^python3?(?:\.exe)?$/.test(runner);
+  if (language === "mjs") return /^node(?:js)?(?:\.exe)?$/.test(runner);
+  if (language === "sh") return /^(?:ba)?sh(?:\.exe)?$/.test(runner);
+  return true;
+}
 /** Conservative direct invocation check (not proof of successful effects). */
-function directInvocation(invocation: unknown, script: string): boolean {
+function directInvocation(
+  invocation: unknown,
+  script: string,
+  language?: ToolLanguage,
+): boolean {
   let args: string[];
   if (Array.isArray(invocation)) {
     if (
@@ -304,9 +366,11 @@ function directInvocation(invocation: unknown, script: string): boolean {
     return false;
   }
   if (args.length < 2) return false;
+  if (!isSafeInterpreterPath(args[0])) return false;
   const runner = path.basename(args[0]).toLowerCase();
   if (!/^(?:node|nodejs|python|python3|bash|sh)(?:\.exe)?$/.test(runner))
     return false;
+  if (!matchesToolLanguage(runner, language)) return false;
   let targetIndex = 1;
   if (args[1] === "--") {
     if (args.length < 3) return false;
@@ -614,10 +678,13 @@ export class ToolRegistry {
     for (const test of tests) {
       const proof = proofs.find((entry) => entry.id === test.observationId);
       const executable = directInvocation(
-        invocationFromInput(proof?.input),
+        invocationFromProof(proof ?? {}),
         item.file,
+        item.language,
       );
-      const executionTool = /(?:shell|bash|process|exec|terminal|command)/i.test(proof?.tool ?? "");
+      const executionTool =
+        /(?:shell|bash|process|exec|terminal|command)/i.test(proof?.tool ?? "") &&
+        !/\bssh\b|ssh_/i.test(proof?.tool ?? "");
       const meaningful =
         typeof test.contains === "string" ? test.contains.trim() : "";
       const nonTrivial =

@@ -318,6 +318,54 @@ module.exports = async ({ assert, jiti, skip }) => {
       "context hook records GLOBAL_SCOPE exposure when global learned skills are active",
     );
 
+    // Wave 2.8 regression: project-local learned skills do not bleed across scopes in ctx.skill.transform
+    const a1 = knowledge.recordObservation({
+      id: "obs-a1-priv",
+      sessionId: "ses_a1",
+      scope: scopeA,
+      tool: "shell",
+      input: {},
+      output: "private project A proof alpha",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
+    const a2 = knowledge.recordObservation({
+      id: "obs-a2-priv",
+      sessionId: "ses_a2",
+      scope: scopeA,
+      tool: "shell",
+      input: {},
+      output: "private project A proof alpha",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
+    skills.propose(scopeA, {
+      name: "local-a-private",
+      description: "Procedure specific to project A.",
+      category: "investigation-patterns",
+      prerequisites: [],
+      procedure: ["Probe A endpoint.", "Compare A response."],
+      validation: [{ observationId: a1.id, contains: "private project A proof" }],
+      evidence: [a1.id, a2.id],
+    });
+    await fixture.ctx.skill.reload();
+    assert.equal(
+      fixture.skills.has("harness.learned.local-a-private"),
+      false,
+      "scopeA local skill is not leaked while active session is scopeB",
+    );
+    await fixture.hooks.get("context")(fixture.contextEvent({ sessionID: "ses_a1" }));
+    await fixture.ctx.skill.reload();
+    assert.ok(
+      fixture.skills.has("harness.learned.local-a-private"),
+      "scopeA local skill loads when active session switches to scopeA",
+    );
+    assert.equal(
+      fixture.skills.has("harness.learned.local-b-method"),
+      false,
+      "scopeB local skill is removed when active session switches to scopeA",
+    );
+
     // ── 4. Idle active session in cyber_lessons + skip digest match ───────
     const idleTime = new Date(Date.now() - 20 * 60_000).toISOString();
     const recentTime = new Date(Date.now() - 2 * 60_000).toISOString();
@@ -721,9 +769,18 @@ module.exports = async ({ assert, jiti, skip }) => {
       /Linked or special/,
       "browser capture rejects symlinked file",
     );
+    await assert.rejects(
+      () =>
+        fixture.tools.get("cyber_capture").execute(
+          { action: "browser", file: realPng, observationId: exit0Obs.id },
+          { sessionID: "ses_a1", agent: "build", messageID: "m", id: "c", signal: new AbortController().signal },
+        ),
+      /outside the engagement or workspace directory/,
+      "browser capture rejects file outside engagement or workspace directory",
+    );
     const badDimsPng = Buffer.from(TINY_PNG);
     badDimsPng.writeUInt32BE(0, 16);
-    const zeroDimPath = path.join(workspace, "zero-dim.png");
+    const zeroDimPath = path.join(projA, "zero-dim.png");
     fs.writeFileSync(zeroDimPath, badDimsPng);
     await assert.rejects(
       () =>

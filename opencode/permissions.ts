@@ -6,33 +6,95 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import * as os from "node:os";
+import * as path from "node:path";
+
+const MAX_API_RESPONSE_BYTES = 1024 * 1024;
+
+function assertValidSessionId(sessionID: unknown): string {
+  if (typeof sessionID !== "string")
+    throw new Error("Invalid session identifier");
+  const trimmed = sessionID.trim();
+  if (
+    !trimmed ||
+    trimmed !== sessionID ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(trimmed)
+  )
+    throw new Error("Invalid session identifier");
+  return trimmed;
+}
+
+function sanitizePromptResource(value: unknown): string {
+  return String(value ?? "")
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, "");
+}
 
 /** Use the official client's discovery and authentication, never a guessed URL. */
-async function localApi(args: string[], signal?: AbortSignal): Promise<any> {
+export async function localApi(
+  args: string[],
+  signal?: AbortSignal,
+): Promise<any> {
+  const hostBase = path.basename(process.execPath).toLowerCase();
+  if (/^(?:node|nodejs|bun|deno)(?:\.exe)?$/.test(hostBase))
+    throw new Error(
+      "OpenCode permission API requires the standalone host binary; refusing runtime fallback",
+    );
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ["api", ...args], {
+      cwd: os.tmpdir(),
       stdio: ["ignore", "pipe", "pipe"],
       signal,
     });
-    let output = "";
-    const timer = setTimeout(() => child.kill("SIGTERM"), 15000);
-    child.stdout.on("data", (chunk) => {
-      output += chunk;
+    const chunks: Buffer[] = [];
+    let outputBytes = 0;
+    let settled = false;
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (err?: Error, value?: any) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+      killTimer = setTimeout(() => {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+      }, 2000);
+    }, 15000);
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      outputBytes += buf.length;
+      if (outputBytes > MAX_API_RESPONSE_BYTES) {
+        try {
+          child.kill("SIGKILL");
+        } catch {}
+        finish(new Error("OpenCode permission API response exceeded limit"));
+        return;
+      }
+      chunks.push(buf);
     });
     // API errors may contain a command or credentials; do not echo stderr.
     child.stderr.resume();
     child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
+      finish(error instanceof Error ? error : new Error(String(error)));
     });
     child.on("close", (code) => {
-      clearTimeout(timer);
+      if (settled) return;
       if (code !== 0)
-        return reject(new Error("OpenCode permission API request failed"));
+        return finish(new Error("OpenCode permission API request failed"));
       try {
-        resolve(JSON.parse(output));
+        finish(undefined, JSON.parse(Buffer.concat(chunks).toString("utf8")));
       } catch {
-        reject(new Error("Invalid OpenCode permission API response"));
+        finish(new Error("Invalid OpenCode permission API response"));
       }
     });
   });
@@ -113,12 +175,14 @@ export async function assertProcessPermission(
   command: string,
   request = localApi,
 ): Promise<void> {
+  const sessionID = assertValidSessionId(context?.sessionID);
+  const safeCommand = sanitizePromptResource(command);
   const input = {
-    sessionID: context.sessionID,
+    sessionID,
     agent: context.agent,
     source: { type: "tool", messageID: context.messageID, id: context.id },
     action: "shell",
-    resources: [command],
+    resources: [safeCommand],
   };
   if (typeof ctx.permission?.assert === "function") {
     await ctx.permission.assert(input);
@@ -180,8 +244,13 @@ export async function assertOperatorDecision(
   resource: string,
   request = localApi,
 ): Promise<void> {
+  const sessionID = assertValidSessionId(context?.sessionID);
+  const safeResource = sanitizePromptResource(resource);
   if (typeof ctx.permission?.explicit === "function") {
-    const reply = await ctx.permission.explicit({ context, resource });
+    const reply = await ctx.permission.explicit({
+      context,
+      resource: safeResource,
+    });
     if (reply !== "once")
       throw new Error("An explicit operator decision is required");
     return;
@@ -201,7 +270,7 @@ export async function assertOperatorDecision(
     : controller.signal;
   const decision = subscribePermissionReply(
     ctx,
-    context.sessionID,
+    sessionID,
     id,
     signal,
     "Permission event stream closed; decision refused",
@@ -210,7 +279,7 @@ export async function assertOperatorDecision(
     const response = await request(
       [
         "post",
-        `/api/session/${encodeURIComponent(context.sessionID)}/permission`,
+        `/api/session/${encodeURIComponent(sessionID)}/permission`,
         "--data",
         JSON.stringify({
           id,
@@ -221,7 +290,7 @@ export async function assertOperatorDecision(
             id: context.id,
           },
           action: "harness_operator",
-          resources: [resource],
+          resources: [safeResource],
         }),
       ],
       signal,

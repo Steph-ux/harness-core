@@ -603,6 +603,61 @@ module.exports = async ({ assert, jiti }) => {
     fs.rmSync(parWs, { recursive: true, force: true });
   }
 
+  // Wave 2.8 regression: isolated subsequent mission does not inherit prior mission observations
+  const isoWs = fs.mkdtempSync(path.join(os.tmpdir(), "harness-iso-capsule-"));
+  const isoState = path.join(isoWs, "state");
+  fs.mkdirSync(isoState, { recursive: true });
+  const isoTasks = new TaskStore(isoState);
+  const isoStore = new KnowledgeStore(path.join(isoState, "knowledge.sqlite"));
+  const isoScope = scopeFor(isoWs);
+  try {
+    const oldTs = new Date(Date.now() - 60_000).toISOString();
+    const newTs = new Date(Date.now() + 5_000).toISOString();
+    isoStore.upsertSession({
+      id: "ses_iso_a",
+      scope: isoScope,
+      cwd: isoWs,
+      status: "completed",
+      updatedAt: oldTs,
+    });
+    const oldObs = isoStore.recordObservation({
+      id: "obs-old-mission",
+      sessionId: "ses_iso_a",
+      scope: isoScope,
+      tool: "shell",
+      input: { command: "echo mission-a" },
+      output: "mission-a",
+      success: true,
+      timestamp: oldTs,
+    });
+    const oldTask = isoTasks.add(isoScope, { title: "Reused old proof", missionId: "mis-b" });
+    isoTasks.complete(isoScope, oldTask.id, [oldObs.id], "mis-b");
+    const isoCap = capsule(isoTasks, isoStore, isoScope, "ses_iso_b", {
+      mission: {
+        id: "mis-b",
+        title: "Mission B",
+        boundaries: "example.test",
+        state: "PENDING",
+        createdAt: newTs,
+        isolated: true,
+        stages: [],
+      },
+    });
+    assert.equal(
+      isoCap.observations.some((o) => o.id === oldObs.id),
+      false,
+      "isolated new mission does not inherit prior mission observations on resume",
+    );
+    assert.equal(
+      isoCap.tasks.find((t) => t.id === oldTask.id)?.status,
+      "blocked",
+      "completed task backed only by pre-mission observation becomes blocked",
+    );
+  } finally {
+    isoStore.close();
+    fs.rmSync(isoWs, { recursive: true, force: true });
+  }
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });

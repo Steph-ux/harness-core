@@ -253,4 +253,49 @@ module.exports = async ({ assert, jiti }) => {
     1,
     "a capture of another observation does not count",
   );
+
+  // Wave 1.1 regressions: cyber_process action=read JSON command proof + bypass blocking
+  const processReadObs = {
+    id: "obs-proc-read",
+    tool: "cyber_process",
+    success: true,
+    input: { action: "read", id: "proc-123" },
+    output: JSON.stringify({
+      id: "proc-123",
+      status: "succeeded",
+      exitCode: 0,
+      command: "'python3' 'pocs/xss.py'",
+    }),
+  };
+  assert.equal(
+    isPocEvidence(processReadObs.input, processReadObs.output, processReadObs.tool),
+    true,
+    "cyber_process action=read with succeeded JSON command counts as PoC execution",
+  );
+  assert.deepEqual(
+    proofGaps({
+      skills: ["harness-xss"],
+      evidence: [...evidence, processReadObs],
+      captures: [{ observationId: "obs-r" }],
+    }),
+    [],
+    "cyber_process action=read proof clears proofGaps for exploit findings",
+  );
+  for (const bypassInput of [
+    { command: "curl https://target", description: "pocs/fake.py" },
+    { command: "touch pocs/fake.py" },
+    { command: "env echo pocs/fake.py" },
+    { command: "curl https://target # pocs/fake.py" },
+  ]) {
+    assert.equal(
+      isPocEvidence(bypassInput, "ok", "shell"),
+      false,
+      `non-execution Poc mention is rejected: ${JSON.stringify(bypassInput)}`,
+    );
+  }
+  assert.equal(
+    isPocEvidence({ command: "env FOO=1 python3 pocs/xss.py" }, "ok", "shell"),
+    true,
+    "env wrapper executing real python3 PoC is accepted",
+  );
 };

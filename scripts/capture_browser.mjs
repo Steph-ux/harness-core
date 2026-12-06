@@ -110,7 +110,7 @@ export function validateLaunchUrl(rawUrl) {
   } catch {
     throw new Error(`Invalid launch URL: ${value}`);
   }
-  if (!["http:", "https:", "data:", "about:"].includes(parsed.protocol))
+  if (!["http:", "https:"].includes(parsed.protocol))
     throw new Error(`Unsupported URL scheme for browser launch: ${parsed.protocol}`);
   return value;
 }

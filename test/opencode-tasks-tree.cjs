@@ -376,6 +376,24 @@ module.exports = async ({ assert, jiti }) => {
         try { fs.unlinkSync(lockFile); } catch {}
       }
 
+      // Regression: dead-PID stale .lock + dead-PID .lock.recover recovers cleanly
+      fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: 99999999, createdAt: Date.now() }),
+        { mode: 0o600, flag: "wx" },
+      );
+      fs.writeFileSync(
+        `${lockFile}.recover`,
+        JSON.stringify({ pid: 99999998, createdAt: Date.now() }),
+        { mode: 0o600, flag: "wx" },
+      );
+      const afterStaleRecover = tasks.add(scope, { title: "recovered-after-dead-recover" });
+      assert.equal(
+        afterStaleRecover.title,
+        "recovered-after-dead-recover",
+        "TaskStore recovers from stale dead-PID .lock.recover sentinel",
+      );
+
       // cyber_mission action=create auto-seeds deep (18 branches) and syncs couverture.md + couverture.ctd immediately
       const missionTool = fixture.tools.get("cyber_mission");
       const engAuto = path.join(workspace, "eng-auto-deep");

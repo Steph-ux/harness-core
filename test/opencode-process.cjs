@@ -16,6 +16,7 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
   const { observationId } = jiti(path.join(CORE, "src/observation-id.ts"));
   const fixture = makeContext(workspace);
   const { default: plugin, assertOperatorDecision, assertProcessPermission } = jiti(path.join(CORE, "opencode/plugin.ts"));
+  const { localApi } = jiti(path.join(CORE, "opencode/permissions.ts"));
   await loadPlugin(plugin, fixture.ctx);
   const context = { sessionID: "ses_process", agent: "build", messageID: "msg_process", id: "call_process", signal: new AbortController().signal };
   const call = async (input, sessionID = context.sessionID) => JSON.parse((await fixture.tools.get("cyber_process").execute(input, { ...context, sessionID })).content);
@@ -62,6 +63,22 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
     await assertProcessPermission(oldApi, context, "echo permitted", permissionRequest("ask", "once"));
     await assert.rejects(() => assertProcessPermission(oldApi, context, "echo permitted", permissionRequest("ask", "reject")), /rejected/);
     await assert.rejects(() => assertProcessPermission(oldApi, context, "echo permitted", async () => ({ pid: -1 })), /another server/);
+    await assert.rejects(() => localApi(["get", "/api/info"]), /requires the standalone host binary/);
+    await assert.rejects(
+      () => assertProcessPermission(oldApi, { ...context, sessionID: ".." }, "echo permitted", permissionRequest("allow")),
+      /Invalid session identifier/,
+    );
+    await assertProcessPermission(
+      oldApi,
+      context,
+      "echo \x1b[31mred\u202ebidi",
+      async (args) => {
+        if (args[0] === "get") return { pid: process.pid };
+        const input = JSON.parse(args[3]);
+        assert.deepEqual(input.resources, ["echo redbidi"]);
+        return { data: { id: input.id, effect: "allow" } };
+      },
+    );
     const explicitApi = { permission: {}, event: oldApi.event };
     const operatorRequest = (effect, reply) => async (args) => {
       if (args[0] === "get") return { pid: process.pid };

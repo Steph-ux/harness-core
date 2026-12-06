@@ -257,6 +257,16 @@ module.exports = async ({ assert, jiti }) => {
         }),
       /Unsupported URL scheme/,
     );
+    for (const badSchemeUrl of ["data:text/html,<h1>fake</h1>", "about:blank"]) {
+      assert.throws(
+        () =>
+          displayMod.captureBrowserIsolated({
+            url: badSchemeUrl,
+            dest: path.join(work, "x.png"),
+          }),
+        /Unsupported URL scheme/,
+      );
+    }
 
     // ── 3. scripts/capture_browser.mjs validation & WS behavior ───────────
     const browserMod = await import(
@@ -292,6 +302,12 @@ module.exports = async ({ assert, jiti }) => {
       () => browserMod.parseArgs([path.join(work, "a.png"), "--isolated"]),
       /Launch URL is required/,
     );
+    for (const badSchemeUrl of ["data:text/html,<h1>fake</h1>", "about:blank"]) {
+      assert.throws(
+        () => browserMod.validateLaunchUrl(badSchemeUrl),
+        /Unsupported URL scheme/,
+      );
+    }
 
     // Test WS timer preservation when malformed JSON / non-matching events arrive first.
     const wsHang = await startWsServer((socket) => {

@@ -196,6 +196,17 @@ const PASSIVE_SHELL_COMMANDS = new Set([
   "which",
   "test",
   "true",
+  "touch",
+  "chmod",
+  "chown",
+  "mkdir",
+  "rm",
+  "cp",
+  "mv",
+  "ln",
+  ":",
+  "false",
+  "sleep",
 ]);
 
 const POC_SCRIPT_RE =
@@ -204,63 +215,127 @@ const POC_SCRIPT_RE =
 function leadingCommandName(input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const rec = input as Record<string, unknown>;
+  let tokens: string[];
   if (Array.isArray(rec.argv) && rec.argv.length > 0) {
-    const first = String(rec.argv[0] ?? "").trim();
-    const base = first.split(/[\\/]/).pop() ?? "";
-    return base.toLowerCase();
+    tokens = rec.argv.map((part) => String(part ?? "").trim()).filter(Boolean);
+  } else {
+    const cmd =
+      typeof rec.command === "string"
+        ? rec.command
+        : typeof rec.cmd === "string"
+          ? rec.cmd
+          : "";
+    if (!cmd.trim()) return "";
+    tokens = cmd
+      .trim()
+      .split(/\s+/)
+      .map((raw) => raw.replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
   }
-  const cmd =
+  let skipNext = false;
+  let inEnv = false;
+  for (const token of tokens) {
+    if (skipNext) {
+      skipNext = false;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    if (inEnv) {
+      if (token === "--") continue;
+      if (/^-[uCS]$/.test(token)) {
+        skipNext = true;
+        continue;
+      }
+      if (token.startsWith("-")) continue;
+    }
+    const base = (token.split(/[\\/]/).pop() ?? "").toLowerCase();
+    if (!inEnv && base === "env") {
+      inEnv = true;
+      continue;
+    }
+    return base;
+  }
+  return "";
+}
+
+function executionTextFromProof(
+  input: unknown,
+  output: string,
+  tool: string,
+): { commandInput: unknown; text: string; isShellCommand: boolean } | null {
+  const normalizedTool = String(tool ?? "").trim().toLowerCase();
+  if (typeof input === "string") {
+    return input.trim()
+      ? { commandInput: input, text: input, isShellCommand: true }
+      : null;
+  }
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const rec = input as Record<string, unknown>;
+  const argvText = Array.isArray(rec.argv)
+    ? rec.argv.map((part) => String(part ?? "")).join(" ").trim()
+    : "";
+  const commandText =
     typeof rec.command === "string"
       ? rec.command
       : typeof rec.cmd === "string"
         ? rec.cmd
         : "";
-  if (!cmd.trim()) return "";
-  const tokens = cmd.trim().split(/\s+/);
-  for (const raw of tokens) {
-    const token = raw.replace(/^["']|["']$/g, "");
-    if (!token) continue;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
-    const base = token.split(/[\\/]/).pop() ?? "";
-    return base.toLowerCase();
+  const codeText = typeof rec.code === "string" ? rec.code : "";
+  if (argvText || commandText.trim() || codeText.trim()) {
+    return {
+      commandInput: rec,
+      text: [argvText, commandText, codeText].filter((s) => s.trim()).join("\n"),
+      isShellCommand: Boolean(commandText.trim() && !argvText && !codeText.trim()),
+    };
   }
-  return "";
+  const isProcessRead =
+    normalizedTool === "cyber_process" ||
+    (rec.action === "read" &&
+      typeof rec.id === "string" &&
+      rec.id.startsWith("proc-"));
+  if (isProcessRead && typeof output === "string" && output.trim()) {
+    try {
+      const parsed = JSON.parse(output) as Record<string, unknown>;
+      if (
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        typeof parsed.command === "string" &&
+        parsed.command.trim() &&
+        parsed.status === "succeeded" &&
+        (parsed.exitCode === undefined || parsed.exitCode === 0)
+      ) {
+        return {
+          commandInput: { command: parsed.command },
+          text: parsed.command,
+          isShellCommand: true,
+        };
+      }
+    } catch {
+      /* Not a structured cyber_process JSON output. */
+    }
+  }
+  return null;
 }
 
 /** A cited observation that executed a script under pocs/. */
 export function isPocEvidence(
   input: unknown,
-  _output = "",
+  output = "",
   tool = "",
 ): boolean {
   const normalizedTool = String(tool ?? "").trim().toLowerCase();
   if (normalizedTool && NON_EXECUTION_POC_TOOLS.has(normalizedTool))
     return false;
-  if (input && typeof input === "object" && !Array.isArray(input)) {
-    const rec = input as Record<string, unknown>;
-    const hasExecutionSurface =
-      typeof rec.command === "string" ||
-      typeof rec.cmd === "string" ||
-      Array.isArray(rec.argv) ||
-      typeof rec.code === "string";
-    if (!hasExecutionSurface) return false;
-  }
-  const leading = leadingCommandName(input);
+  const extracted = executionTextFromProof(input, output, tool);
+  if (!extracted) return false;
+  const leading = leadingCommandName(extracted.commandInput);
   if (leading && PASSIVE_SHELL_COMMANDS.has(leading)) return false;
-  const rawInput = inputBlob(input);
-  if (!rawInput) return false;
-  const sanitized = rawInput.replace(/https?:\/\/[^\s"'<>|]+/gi, " ");
-  return POC_SCRIPT_RE.test(sanitized);
-}
-
-function inputBlob(input: unknown): string {
-  if (typeof input === "string") return input;
-  if (input == null) return "";
-  try {
-    return JSON.stringify(input);
-  } catch {
-    return "";
+  let sanitized = extracted.text.replace(/https?:\/\/[^\s"'<>|]+/gi, " ");
+  if (extracted.isShellCommand) {
+    sanitized = sanitized.replace(/(?:^|\s)#[^\r\n]*/g, " ");
   }
+  return POC_SCRIPT_RE.test(sanitized);
 }
 
 /**

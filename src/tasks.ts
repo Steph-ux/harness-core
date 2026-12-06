@@ -17,6 +17,7 @@ const MAX_REASON = 400;
 const MAX_DEPENDS = 10;
 const MAX_DEPTH = 6;
 const STALE_LOCK_MS = 30000;
+const RECOVERY_LOCK_STALE_MS = 5000;
 const identifier = (value: unknown): value is string =>
   typeof value === "string" &&
   /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/.test(value);
@@ -28,24 +29,28 @@ const isPidAlive = (pid: number): boolean => {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 };
-const isStaleLock = (lock: string, stat: fs.Stats): boolean => {
-  if (Date.now() - stat.mtimeMs > STALE_LOCK_MS) return true;
+const isStaleLock = (
+  lock: string,
+  stat: fs.Stats,
+  staleMs = STALE_LOCK_MS,
+): boolean => {
   try {
     const raw = fs.readFileSync(lock, "utf8").trim();
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { pid?: unknown };
-    if (
-      typeof parsed?.pid === "number" &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0 &&
-      parsed.pid !== process.pid &&
-      !isPidAlive(parsed.pid)
-    )
-      return true;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (
+        typeof parsed?.pid === "number" &&
+        Number.isInteger(parsed.pid) &&
+        parsed.pid > 0 &&
+        parsed.pid !== process.pid &&
+        !isPidAlive(parsed.pid)
+      )
+        return true;
+    }
   } catch {
-    /* Unreadable or partial lock relies on the age threshold above. */
+    /* Unreadable or partial lock relies on the age threshold below. */
   }
-  return false;
+  return Date.now() - stat.mtimeMs > staleMs;
 };
 
 const WAIT_SIGNAL = new Int32Array(new SharedArrayBuffer(4));
@@ -106,21 +111,65 @@ export class TaskStore {
         throw new Error("Linked or special harness paths are not allowed");
       if (stat && isStaleLock(lock, stat)) {
         const recovery = `${lock}.recover`;
-        assertPlainPath(recovery);
         let recFd: number | undefined;
         try {
-          recFd = fs.openSync(recovery, "wx", 0o600);
-          const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+          for (let pass = 0; pass < 2; pass += 1) {
+            assertPlainPath(recovery);
+            try {
+              recFd = fs.openSync(recovery, "wx", 0o600);
+              fs.writeSync(
+                recFd,
+                JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+              );
+              break;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+              if (pass > 0) break;
+              const recStat = fs.lstatSync(recovery, { throwIfNoEntry: false });
+              if (recStat?.isSymbolicLink())
+                throw new Error(
+                  "Linked or special harness paths are not allowed",
+                );
+              if (
+                recStat &&
+                isStaleLock(recovery, recStat, RECOVERY_LOCK_STALE_MS)
+              ) {
+                const recCur = fs.lstatSync(recovery, { throwIfNoEntry: false });
+                if (
+                  recCur &&
+                  !recCur.isSymbolicLink() &&
+                  recCur.dev === recStat.dev &&
+                  recCur.ino === recStat.ino &&
+                  recCur.mtimeMs === recStat.mtimeMs &&
+                  isStaleLock(recovery, recCur, RECOVERY_LOCK_STALE_MS)
+                ) {
+                  try {
+                    fs.unlinkSync(recovery);
+                  } catch {}
+                }
+              } else {
+                break;
+              }
+            }
+          }
+          if (recFd !== undefined) {
+            const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+            if (
+              current &&
+              !current.isSymbolicLink() &&
+              current.dev === stat.dev &&
+              current.ino === stat.ino &&
+              current.mtimeMs === stat.mtimeMs &&
+              isStaleLock(lock, current)
+            )
+              fs.unlinkSync(lock);
+          }
+        } catch (error) {
           if (
-            current &&
-            !current.isSymbolicLink() &&
-            current.dev === stat.dev &&
-            current.ino === stat.ino &&
-            current.mtimeMs === stat.mtimeMs &&
-            isStaleLock(lock, current)
+            error instanceof Error &&
+            error.message.includes("Linked or special")
           )
-            fs.unlinkSync(lock);
-        } catch {
+            throw error;
           /* Another worker is already recovering or owns the lock. */
         } finally {
           if (recFd !== undefined) {

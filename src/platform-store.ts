@@ -402,6 +402,7 @@ export class PlatformStore {
       scope,
       title: String(row.title),
       boundaries: String(row.boundaries),
+      createdAt: String(row.created),
       // A closure is not a completion: the operator ended the engagement
       // before its stages ran, so the state says so and carries the reason.
       state: closure ? "CLOSED" : state,
@@ -431,6 +432,11 @@ export class PlatformStore {
           "INSERT INTO mission_closures(mission_id,scope,reason,timestamp)VALUES(?,?,?,?)",
         )
         .run(id, scope, safeReason, now());
+      this.db
+        .prepare(
+          "DELETE FROM session_missions WHERE scope=? AND mission_id=?",
+        )
+        .run(scope, id);
       const closed = this.mission(scope, id);
       this.index(scope, id, "mission", closed.title, json(closed), `cyber://mission/${id}`, id);
       return closed;
@@ -443,12 +449,22 @@ export class PlatformStore {
   bindSessionMission(scope: string, sessionId: string, missionId: string): void {
     this.open(scope);
     identifier(sessionId);
-    this.mission(scope, missionId);
+    if (this.mission(scope, missionId).state === "CLOSED")
+      throw new Error("Mission is closed");
     this.db
       .prepare(
         "INSERT INTO session_missions(scope,session_id,mission_id,updated) VALUES(?,?,?,?) ON CONFLICT(scope,session_id) DO UPDATE SET mission_id=excluded.mission_id,updated=excluded.updated",
       )
       .run(scope, sessionId, missionId, now());
+  }
+  hasPriorMissions(scope: string, missionId: string): boolean {
+    this.open(scope);
+    const row = this.db
+      .prepare(
+        "SELECT 1 FROM missions WHERE scope=? AND id!=? LIMIT 1",
+      )
+      .get(scope, missionId);
+    return Boolean(row);
   }
   active(scope: string, sessionId?: string): Mission | undefined {
     this.open(scope);
@@ -566,6 +582,8 @@ export class PlatformStore {
     identifier(decidedBy);
     return this.tx(() => {
       const current = this.approval(scope, id);
+      if (this.mission(scope, current.missionId).state === "CLOSED")
+        throw new Error("Mission is closed");
       if (current.status !== "pending")
         throw new Error("Approval was already decided");
       const result = this.db
@@ -850,7 +868,8 @@ export class PlatformStore {
     });
   }
   resume(scope: string, id: string): Mission {
-    this.mission(scope, id);
+    if (this.mission(scope, id).state === "CLOSED")
+      throw new Error("Mission is closed");
     this.tx(() => {
       const running = this.db
         .prepare(
@@ -1458,6 +1477,17 @@ export class PlatformStore {
           "Verification does not test the finding's declared criterion",
         );
     }
+    for (const expected of finding.checks) {
+      if (
+        !checks.some(
+          (c) =>
+            c.purpose === expected.purpose && c.contains === expected.contains,
+        )
+      )
+        throw new Error(
+          "Verification must cover every declared criterion of the finding",
+        );
+    }
     // The controls are compared by their output, not only by the
     // observation they cite: a control that replays the same run under
     // another observation id proves nothing either. The same observation
@@ -1497,6 +1527,9 @@ export class PlatformStore {
     return this.tx(() => {
       const f = this.finding(scope, id),
         m = this.mission(scope, f.missionId);
+      if (m.state === "CLOSED") throw new Error("Mission is closed");
+      if (f.status === "disproven" || f.status === "rejected")
+        throw new Error("A disproven finding cannot be verified");
       const verification = m.nodes.find((n) => n.id === "validation");
       if (
         verification?.state !== "COMPLETED" ||
@@ -1628,6 +1661,8 @@ export class PlatformStore {
   rejectFinding(scope: string, id: string) {
     return this.tx(() => {
       const f = this.finding(scope, id);
+      if (this.mission(scope, f.missionId).state === "CLOSED")
+        throw new Error("Mission is closed");
       this.db
         .prepare(
           "DELETE FROM finding_verifications WHERE finding_id=? AND scope=?",

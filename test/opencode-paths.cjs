@@ -21,7 +21,7 @@ const path = require("node:path");
 const CORE = path.resolve(__dirname, "..");
 
 module.exports = async ({ assert, jiti }) => {
-  const { assertPlainPath } = jiti(path.join(CORE, "src", "util.ts"));
+  const { assertPlainPath, atomicWrite } = jiti(path.join(CORE, "src", "util.ts"));
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "harness-paths-"));
   const real = fs.realpathSync.native(workspace);
   const made = [];
@@ -67,6 +67,18 @@ module.exports = async ({ assert, jiti }) => {
       () => assertPlainPath(path.join(link, "knowledge.sqlite")),
       /Linked or special harness paths are not allowed/,
       "a redirected directory is refused",
+    );
+    // Regression: lexical `<symlink>/../target` must not bypass assertPlainPath or atomicWrite
+    const dotDotEscape = `${link}${path.sep}..${path.sep}escaped.txt`;
+    assert.throws(
+      () => assertPlainPath(dotDotEscape),
+      /Linked or special harness paths are not allowed/,
+      "symlink followed by .. is refused by assertPlainPath",
+    );
+    assert.throws(
+      () => atomicWrite(dotDotEscape, "nope"),
+      /Linked or special harness paths are not allowed/,
+      "symlink followed by .. is refused by atomicWrite",
     );
 
     // The same through a link in the middle of the path.

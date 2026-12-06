@@ -14,6 +14,7 @@ import {
 import { assertLearningText, hash } from "./util";
 
 const SKILL_LOCK_STALE_MS = 30_000;
+const SKILL_RECOVERY_STALE_MS = 5_000;
 const SKILL_LOCK_RETRY_MS = [15, 25, 40, 60] as const;
 const SKILL_WAIT_SIGNAL = new Int32Array(new SharedArrayBuffer(4));
 
@@ -26,24 +27,28 @@ const skillPidAlive = (pid: number): boolean => {
   }
 };
 
-const isStaleSkillLock = (lock: string, stat: fs.Stats): boolean => {
-  if (Date.now() - stat.mtimeMs > SKILL_LOCK_STALE_MS) return true;
+const isStaleSkillLock = (
+  lock: string,
+  stat: fs.Stats,
+  staleMs = SKILL_LOCK_STALE_MS,
+): boolean => {
   try {
     const raw = fs.readFileSync(lock, "utf8").trim();
-    if (!raw) return false;
-    const parsed = JSON.parse(raw) as { pid?: unknown };
-    if (
-      typeof parsed?.pid === "number" &&
-      Number.isInteger(parsed.pid) &&
-      parsed.pid > 0 &&
-      parsed.pid !== process.pid &&
-      !skillPidAlive(parsed.pid)
-    )
-      return true;
+    if (raw) {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (
+        typeof parsed?.pid === "number" &&
+        Number.isInteger(parsed.pid) &&
+        parsed.pid > 0 &&
+        parsed.pid !== process.pid &&
+        !skillPidAlive(parsed.pid)
+      )
+        return true;
+    }
   } catch {
     /* Unreadable or partial lock relies on mtime staleness threshold. */
   }
-  return false;
+  return Date.now() - stat.mtimeMs > staleMs;
 };
 
 const CATEGORIES: readonly LearningCategory[] = [
@@ -1103,28 +1108,72 @@ export class SkillUpdater {
         );
       if (stat && isStaleSkillLock(lock, stat)) {
         const recovery = `${lock}.recover`;
-        this.ownedStat(recovery);
         let recFd: number | undefined;
         try {
-          recFd = fs.openSync(
-            recovery,
-            fs.constants.O_WRONLY |
-              fs.constants.O_CREAT |
-              fs.constants.O_EXCL |
-              (fs.constants.O_NOFOLLOW ?? 0),
-            0o600,
-          );
-          const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+          for (let pass = 0; pass < 2; pass += 1) {
+            this.ownedStat(recovery);
+            try {
+              recFd = fs.openSync(
+                recovery,
+                fs.constants.O_WRONLY |
+                  fs.constants.O_CREAT |
+                  fs.constants.O_EXCL |
+                  (fs.constants.O_NOFOLLOW ?? 0),
+                0o600,
+              );
+              fs.writeSync(
+                recFd,
+                JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+              );
+              break;
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+              if (pass > 0) break;
+              const recStat = fs.lstatSync(recovery, { throwIfNoEntry: false });
+              if (recStat?.isSymbolicLink())
+                throw new Error(
+                  "Symlink or special path is not allowed in learned skills",
+                );
+              if (
+                recStat &&
+                isStaleSkillLock(recovery, recStat, SKILL_RECOVERY_STALE_MS)
+              ) {
+                const recCur = fs.lstatSync(recovery, { throwIfNoEntry: false });
+                if (
+                  recCur &&
+                  !recCur.isSymbolicLink() &&
+                  recCur.dev === recStat.dev &&
+                  recCur.ino === recStat.ino &&
+                  recCur.mtimeMs === recStat.mtimeMs &&
+                  isStaleSkillLock(recovery, recCur, SKILL_RECOVERY_STALE_MS)
+                ) {
+                  try {
+                    fs.unlinkSync(recovery);
+                  } catch {}
+                }
+              } else {
+                break;
+              }
+            }
+          }
+          if (recFd !== undefined) {
+            const current = fs.lstatSync(lock, { throwIfNoEntry: false });
+            if (
+              current &&
+              !current.isSymbolicLink() &&
+              current.dev === stat.dev &&
+              current.ino === stat.ino &&
+              current.mtimeMs === stat.mtimeMs &&
+              isStaleSkillLock(lock, current)
+            )
+              fs.unlinkSync(lock);
+          }
+        } catch (error) {
           if (
-            current &&
-            !current.isSymbolicLink() &&
-            current.dev === stat.dev &&
-            current.ino === stat.ino &&
-            current.mtimeMs === stat.mtimeMs &&
-            isStaleSkillLock(lock, current)
+            error instanceof Error &&
+            error.message.includes("Symlink or special")
           )
-            fs.unlinkSync(lock);
-        } catch {
+            throw error;
           /* Another worker is already recovering or owns the lock. */
         } finally {
           if (recFd !== undefined) {
@@ -1283,8 +1332,9 @@ export class SkillUpdater {
       canonical = fs.realpathSync.native(file);
       parent = fs.realpathSync.native(path.dirname(file));
     } catch (error) {
+      const base = path.basename(file);
       if (
-        path.basename(file) === ".lock" &&
+        (base === ".lock" || base === ".lock.recover" || base.endsWith(".tmp")) &&
         (error as NodeJS.ErrnoException).code === "ENOENT"
       )
         return undefined;

@@ -189,7 +189,7 @@ export function captureBrowserIsolated(
   } catch {
     throw new Error("Invalid URL for isolated browser capture");
   }
-  if (!["http:", "https:", "data:", "about:"].includes(parsed.protocol))
+  if (!["http:", "https:"].includes(parsed.protocol))
     throw new Error("Unsupported URL scheme for isolated browser capture");
   const dest = path.resolve(String(options.dest ?? ""));
   if (!String(options.dest ?? "").trim())

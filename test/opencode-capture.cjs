@@ -290,7 +290,7 @@ module.exports = async ({ assert, jiti, skip }) => {
     id: "call-read",
     input: { action: "read", id: ran.id },
     status: "completed",
-    result: { content: JSON.stringify(read) },
+    result: { content: JSON.stringify(read), metadata: { evidenceSuccess: true } },
   });
   const readObservation = read.observationId;
 
@@ -481,6 +481,43 @@ module.exports = async ({ assert, jiti, skip }) => {
         }),
       /not a valid PNG/,
       "browser capture rejects a non-PNG file",
+    );
+
+    // Browser capture rejects a 32-byte truncated PNG header missing IDAT/IEND.
+    const truncatedPng = path.join(workspace, "truncated-header.png");
+    fs.writeFileSync(truncatedPng, pngHeader.subarray(0, 32));
+    await assert.rejects(
+      () =>
+        call({
+          action: "browser",
+          file: truncatedPng,
+          observationId: readObservation,
+          label: "truncated",
+        }),
+      /not a valid PNG/,
+      "browser capture rejects a truncated header-only PNG",
+    );
+
+    // Browser capture rejects a failed observation (success === false).
+    await fixture.hooks.get("execute.after")({
+      tool: "shell",
+      sessionID: "ses_cap",
+      id: "call-failed-obs",
+      input: { command: "false" },
+      status: "completed",
+      result: { content: [{ type: "text", text: "failed" }], metadata: { exit: 1 } },
+    });
+    const failedObsId = observationId("ses_cap", "call-failed-obs");
+    await assert.rejects(
+      () =>
+        call({
+          action: "browser",
+          file: testPng,
+          observationId: failedObsId,
+          label: "failed-obs",
+        }),
+      /requires a successful observation/,
+      "browser capture rejects a failed observation",
     );
 
     // Browser capture requires a valid scoped observation.

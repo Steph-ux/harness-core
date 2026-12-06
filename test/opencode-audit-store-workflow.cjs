@@ -671,6 +671,11 @@ module.exports = async ({ assert, jiti, modules }) => {
         .get(f1.id).c,
       0,
     );
+    assert.throws(
+      () => platform.verifyFinding(pScope, f1.id, attObsReal.id),
+      /disproven finding cannot be verified/,
+      "verifyFinding refuses resurrecting a disproven finding",
+    );
 
     // Snapshot & review while 0 findings are verified, then reopenValidation -> reviewed must reset to 0!
     const evLease = platform.claim(pScope, mActive.id, "evidence", "code-agent");
@@ -2154,6 +2159,95 @@ module.exports = async ({ assert, jiti, modules }) => {
       });
       const clText = fs.readFileSync(path.join(jDir, "CHANGELOG.md"), "utf8");
       assert.match(clText, /Clean overwrite after marker sanitization/);
+
+      // Wave 2.6 regressions: partial criteria rejection + closeMission unpinning + closed-mission guards
+      const dagMultiPos = dagK.recordObservation({
+        id: "obs-dag-multi-pos",
+        sessionId: "ses_dag_1",
+        scope: dagScope,
+        tool: "shell",
+        input: { command: "echo multi" },
+        output: "DAG_VULN_OUT DAG_POS_CTRL",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      const dagFMulti = dagP.createFinding(dagScope, {
+        missionId: mDag.id,
+        title: "DAG multi-check finding",
+        severity: "medium",
+        description: "Desc",
+        limitations: "Lim",
+        evidence: [dagMultiPos.id, dagNeg.id],
+        sources: [dagSrc.id],
+        checks: [
+          { observationId: dagMultiPos.id, contains: "DAG_VULN_OUT", purpose: "reproduction" },
+          { observationId: dagMultiPos.id, contains: "DAG_POS_CTRL", purpose: "positive-control" },
+          { observationId: dagNeg.id, contains: "DAG_CTRL_OUT", purpose: "negative-control" },
+        ],
+      });
+      const freshAfterMulti = new Date(Date.parse(dagFMulti.createdAt) + 10).toISOString();
+      const dagPos2 = dagK.recordObservation({
+        id: "obs-dag-pos2",
+        sessionId: "ses_dag_v",
+        scope: dagScope,
+        tool: "shell",
+        input: { command: "echo DAG_VULN_OUT" },
+        output: "DAG_VULN_OUT extra",
+        success: true,
+        timestamp: freshAfterMulti,
+      });
+      const dagNeg2 = dagK.recordObservation({
+        id: "obs-dag-neg2",
+        sessionId: "ses_dag_v",
+        scope: dagScope,
+        tool: "shell",
+        input: { command: "echo DAG_CTRL_OUT" },
+        output: "DAG_CTRL_OUT extra",
+        success: true,
+        timestamp: freshAfterMulti,
+      });
+      assert.throws(
+        () =>
+          dagP.verificationPayload(dagScope, dagFMulti.id, "ses_dag_v", [
+            { observationId: dagPos2.id, contains: "DAG_VULN_OUT", purpose: "reproduction" },
+            { observationId: dagNeg2.id, contains: "DAG_CTRL_OUT", purpose: "negative-control" },
+          ]),
+        /cover every declared criterion/,
+        "checkVerification refuses omitting a declared positive-control criterion",
+      );
+
+      const mClosedPin = dagP.createMission(dagScope, "To close pin", "example.test only");
+      dagP.approveScope(dagScope, mClosedPin.id, "operator");
+      dagP.bindSessionMission(dagScope, "ses_pin_close", mClosedPin.id);
+      const closedApproval = dagP.requestApproval(dagScope, mClosedPin.id, "write", "pending before close", "agent");
+      dagP.closeMission(dagScope, mClosedPin.id, "Client paused engagement prematurely");
+      assert.equal(
+        dagP.active(dagScope, "ses_pin_close")?.id,
+        mClosedPin.id,
+        "cleared session pin falls back to active_missions without crashing",
+      );
+      const mFreshActive = dagP.createMission(dagScope, "Next mission after close", "example.test only");
+      assert.equal(
+        dagP.active(dagScope, "ses_pin_close")?.id,
+        mFreshActive.id,
+        "session whose mission closed unpins cleanly to the newly active mission",
+      );
+      assert.throws(
+        () => dagP.resume(dagScope, mClosedPin.id),
+        /Mission is closed/,
+        "resume refuses a CLOSED mission",
+      );
+      assert.throws(
+        () => dagP.decideApproval(dagScope, closedApproval.id, true, "operator"),
+        /Mission is closed/,
+        "decideApproval refuses an approval on a CLOSED mission",
+      );
+      dagP.closeMission(dagScope, mDag.id, "End DAG test mission after verification");
+      assert.throws(
+        () => dagP.verifyFinding(dagScope, dagF.id, missingRunIdAtt.id),
+        /Mission is closed/,
+        "verifyFinding refuses a CLOSED mission",
+      );
     } finally {
       if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
       else process.env.HARNESS_TOOL_HOME = savedToolHome;

@@ -82,22 +82,23 @@ export function spawnTraced(
   if (!nodeBin)
     throw new Error("Unable to locate Node.js runtime for command supervisor");
   assertPlainPath(options.logPath);
-  fs.mkdirSync(path.dirname(options.logPath), { recursive: true, mode: 0o700 });
-  fs.closeSync(fs.openSync(options.logPath, "ax", 0o600));
+  const logPath = path.resolve(options.logPath);
+  fs.mkdirSync(path.dirname(logPath), { recursive: true, mode: 0o700 });
+  fs.closeSync(fs.openSync(logPath, "ax", 0o600));
   const runKey = newId(),
-    jobPath = `${options.logPath}.job.json`;
+    jobPath = `${logPath}.job.json`;
   atomicWrite(
     jobPath,
     JSON.stringify({
       argv,
       cwd: options.cwd,
-      logPath: options.logPath,
+      logPath,
       deadlineMs: options.deadlineMs,
       runKey,
     }),
   );
   atomicWrite(
-    `${options.logPath}.result.json`,
+    `${logPath}.result.json`,
     JSON.stringify({ runKey, status: "running", startedAt: now() }),
   );
   const child = spawn(
@@ -117,7 +118,7 @@ export function spawnTraced(
   child.on("error", () => {
     try {
       atomicWrite(
-        `${options.logPath}.result.json`,
+        `${logPath}.result.json`,
         JSON.stringify({
           runKey,
           status: "failed",
@@ -151,8 +152,13 @@ export function processAlive(pid: number) {
 export function processIdentity(pid: number): string | undefined {
   try {
     const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8"),
-      boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    return `${boot}:${stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]}`;
+      fields = stat.slice(stat.lastIndexOf(")") + 2).split(" "),
+      state = fields[0];
+    if (state === "Z" || state === "X" || !fields[19]) return undefined;
+    const boot = fs
+      .readFileSync("/proc/sys/kernel/random/boot_id", "utf8")
+      .trim();
+    return `${boot}:${fields[19]}`;
   } catch {
     return undefined;
   }
@@ -162,7 +168,7 @@ export function processOutcome(
 ): ProcessOutcome | undefined {
   if (!record.runKey) return;
   try {
-    const file = `${record.logPath}.result.json`;
+    const file = path.resolve(`${record.logPath}.result.json`);
     assertPlainPath(file);
     const value = JSON.parse(fs.readFileSync(file, "utf8"));
     if (
@@ -196,7 +202,8 @@ export function verifiedOutcome(
   )
     return undefined;
   assertPlainPath(record.logPath);
-  const fd = fs.openSync(record.logPath, "r"),
+  const logPath = path.resolve(record.logPath);
+  const fd = fs.openSync(logPath, "r"),
     digest = createHash("sha256");
   let bytes = 0;
   try {
@@ -221,8 +228,7 @@ export function processStatus(record: ProcessRecord): ProcessStatus {
     Date.now() < Date.parse(record.startedAt) + record.deadlineMs + 5000
   ) {
     if (record.identity) {
-      const current = processIdentity(record.pid);
-      if (current && current !== record.identity) return "unknown";
+      if (processIdentity(record.pid) !== record.identity) return "unknown";
     }
     return "running";
   }
@@ -243,8 +249,9 @@ export function readTrace(logPath: string, tail = 200): string {
   if (!Number.isInteger(tail) || tail < 1 || tail > 2000)
     throw new Error("Invalid trace tail (1..2000 lines)");
   assertPlainPath(logPath);
+  const resolved = path.resolve(logPath);
   try {
-    const fd = fs.openSync(logPath, "r");
+    const fd = fs.openSync(resolved, "r");
     try {
       const size = fs.fstatSync(fd).size,
         buffer = Buffer.alloc(Math.min(size, 256000)),

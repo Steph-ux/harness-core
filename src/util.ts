@@ -239,6 +239,31 @@ export function assertLearningText(value: string): void {
 export function assertPlainPath(file: string): void {
   if (typeof file !== "string" || !file.trim())
     throw new Error("Invalid harness path");
+  // Check raw segments before lexical `..` collapsing hides a symlink prefix
+  // (`/safe/symlink/../target` would otherwise inspect only `/safe/target`).
+  if (file.split(/[\\/]+/).includes("..")) {
+    const rawRoot = path.isAbsolute(file) ? path.parse(file).root : "";
+    let cursor = rawRoot
+      ? path.parse(path.resolve(file)).root
+      : path.resolve(".");
+    const remainder = rawRoot ? file.slice(rawRoot.length) : file;
+    for (const seg of remainder.split(/[\\/]+/)) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        cursor = path.dirname(cursor);
+        continue;
+      }
+      cursor = path.join(cursor, seg);
+      const st = fs.lstatSync(cursor, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (
+        st.isSymbolicLink() ||
+        (!st.isFile() && !st.isDirectory()) ||
+        (st.isFile() && st.nlink > 1)
+      )
+        throw new Error("Linked or special harness paths are not allowed");
+    }
+  }
   const absolute = path.resolve(file),
     root = path.parse(absolute).root;
   // The volume must be the one it is named as. A SUBST drive (X:) points at
@@ -314,13 +339,14 @@ export function atomicWrite(file: string, content: string): void {
   if (typeof file !== "string" || !file.trim())
     throw new Error("Invalid file path");
   assertPlainPath(file);
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${randomUUID()}.tmp`;
+  const resolved = path.resolve(file);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  const temp = `${resolved}.${randomUUID()}.tmp`;
   try {
-    assertPlainPath(file);
+    assertPlainPath(resolved);
     fs.writeFileSync(temp, content, { mode: 0o600, flag: "wx" });
-    assertPlainPath(file);
-    fs.renameSync(temp, file);
+    assertPlainPath(resolved);
+    fs.renameSync(temp, resolved);
   } finally {
     try {
       fs.unlinkSync(temp);

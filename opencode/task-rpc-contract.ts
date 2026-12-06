@@ -40,9 +40,11 @@ export interface TaskTreeExportResult {
 const textSchema = { type: "string" } as const;
 const nullableTextSchema = { type: ["string", "null"] } as const;
 const intSchema = { type: "number" } as const;
-const emptyInputSchema = {
+const taskRpcInputSchema = {
   type: "object",
-  properties: {},
+  properties: {
+    sessionId: nullableTextSchema,
+  },
   required: [],
   additionalProperties: false,
 } as const;
@@ -110,8 +112,8 @@ export const exportResultSchema = {
 export const TASK_TREE_RPC_DEFINITION = {
   id: "harness-tasks",
   methods: {
-    snapshot: { input: emptyInputSchema, output: snapshotSchema },
-    export: { input: emptyInputSchema, output: exportResultSchema },
+    snapshot: { input: taskRpcInputSchema, output: snapshotSchema },
+    export: { input: taskRpcInputSchema, output: exportResultSchema },
   },
   events: {},
 } as const;

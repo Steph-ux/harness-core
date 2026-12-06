@@ -689,6 +689,73 @@ module.exports = async ({ assert, jiti }) => {
       { name: "argv-checker", version: 1, scope: scopeA },
     );
 
+    // cyber_process action=read JSON output validation & runner spoofing / language mismatch / ssh_exec rejection:
+    const candProc = reg.propose(scopeA, {
+      name: "proc-read-checker",
+      description: "Validate cyber_process action=read output.",
+      language: "mjs",
+      source: "console.log(process.argv[2] === 'pos' ? 'pos-unique-output' : 'neg-unique-output');",
+    });
+    const procReadCmd = `'${process.execPath}' '${candProc.file}' 'pos'`;
+    const procNegCmd = `'${process.execPath}' '${candProc.file}' 'neg'`;
+    const validatedViaProcRead = reg.validate(
+      scopeA,
+      candProc.id,
+      [
+        { observationId: "pr1", contains: "pos-unique-output", kind: "positive" },
+        { observationId: "nr1", contains: "neg-unique-output", kind: "negative" },
+      ],
+      () => [
+        {
+          id: "pr1",
+          scope: scopeA,
+          tool: "cyber_process",
+          success: true,
+          output: JSON.stringify({ status: "succeeded", exitCode: 0, command: procReadCmd, trace: posOut }),
+          input: { action: "read", id: "proc-1" },
+        },
+        {
+          id: "nr1",
+          scope: scopeA,
+          tool: "cyber_process",
+          success: true,
+          output: JSON.stringify({ status: "succeeded", exitCode: 0, command: procNegCmd, trace: negOut }),
+          input: { action: "read", id: "proc-2" },
+        },
+      ],
+    );
+    assert.equal(validatedViaProcRead.status, "validated");
+    const candRejects = reg.propose(scopeA, {
+      name: "reject-runner-spoof",
+      description: "Validate runner integrity rules.",
+      language: "mjs",
+      source: "console.log(process.argv[2] === '1' ? 'alpha-out' : 'beta-out');",
+    });
+    for (const [toolName, badRunnerInput] of [
+      ["shell", { argv: ["/tmp/node", candRejects.file, "1"] }],
+      ["shell", { argv: ["./node", candRejects.file, "1"] }],
+      ["shell", { argv: ["python3", candRejects.file, "1"] }],
+      ["ssh_exec", { argv: ["node", candRejects.file, "1"] }],
+    ]) {
+      assert.throws(
+        () =>
+          reg.validate(
+            scopeA,
+            candRejects.id,
+            [
+              { observationId: "sr1", contains: "alpha-out", kind: "positive" },
+              { observationId: "sr2", contains: "beta-out", kind: "negative" },
+            ],
+            () => [
+              { id: "sr1", scope: scopeA, tool: toolName, success: true, output: "alpha-out\n", input: badRunnerInput },
+              { id: "sr2", scope: scopeA, tool: "shell", success: true, output: "beta-out\n", input: { argv: ["node", candRejects.file, "2"] } },
+            ],
+          ),
+        /exact candidate/,
+        `validate rejects ${toolName} / ${JSON.stringify(badRunnerInput)}`,
+      );
+    }
+
     // Global promotion strips project tests and checks description/tests/bare domains/Windows paths:
     const globalCand = reg.activate(scopeA, cand.id, true);
     assert.deepEqual(globalCand.tests, []);

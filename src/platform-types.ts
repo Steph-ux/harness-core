@@ -27,6 +27,7 @@ export interface Mission {
   title: string;
   boundaries: string;
   state: MissionState;
+  createdAt?: string;
   /** Present when the engagement was closed before its stages ran. */
   closed?: { reason: string; timestamp: string };
   nodes: {
