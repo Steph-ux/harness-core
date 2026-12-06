@@ -251,10 +251,82 @@ module.exports = async ({ assert, jiti }) => {
         (await tool.execute({ action: "export" }, context)).content,
       );
       assert.ok(fs.existsSync(exported.path), "the map is written");
+      assert.ok(fs.existsSync(exported.cherrytree), "the CherryTree .ctd map is written");
       assert.match(
         fs.readFileSync(exported.path, "utf8"),
         /host:www\.bank\.test/,
         "the map carries the asset branches",
+      );
+      const xml = fs.readFileSync(exported.cherrytree, "utf8");
+      assert.match(xml, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+      assert.match(xml, /<cherrytree>/);
+      assert.match(xml, /Coverage map — Cible bank\.test/);
+      assert.match(xml, /Full-spectrum deep engagement coverage/);
+
+      // Auto-sync writes couverture.md and couverture.ctd on add/complete without explicit export,
+      // and mission isolation keeps Mission B completely separate from Mission A in the same scope.
+      const engagementB = path.join(workspace, "engagement-b");
+      fs.mkdirSync(engagementB, { recursive: true });
+      const mB = platform.createMission(
+        scope,
+        "Cible beta.test & <xml>",
+        "Mission B boundaries",
+        undefined,
+        engagementB,
+      );
+      const listB = JSON.parse((await tool.execute({ action: "list" }, context)).content);
+      assert.equal(listB.tasks.length, 0, "new active mission starts with an empty isolated task tree");
+      const covB = JSON.parse((await tool.execute({ action: "coverage", profile: "deep" }, context)).content);
+      assert.equal(covB.created.length, 19, "deep profile can be seeded independently per mission");
+      const autoMdB = path.join(engagementB, "couverture.md");
+      const autoCtdB = path.join(engagementB, "couverture.ctd");
+      assert.ok(fs.existsSync(autoMdB), "coverage auto-writes couverture.md");
+      assert.ok(fs.existsSync(autoCtdB), "coverage auto-writes couverture.ctd");
+      const specialNode = JSON.parse(
+        (await tool.execute({
+          action: "add",
+          title: 'XSS <script> & "quotes"',
+          parent: covB.created[0],
+        }, context)).content,
+      );
+      await tool.execute({
+        action: "complete",
+        id: specialNode.id,
+        evidence: [proof.id],
+      }, context);
+      const syncedCtdB = fs.readFileSync(autoCtdB, "utf8");
+      assert.match(syncedCtdB, /Cible beta\.test &amp; &lt;xml&gt;/);
+      assert.match(syncedCtdB, /\[x\] XSS &lt;script&gt; &amp; &quot;quotes&quot;/);
+      assert.match(syncedCtdB, /obs-tree-2/);
+
+      // TUI RPC contract & snapshot helpers
+      const {
+        TASK_TREE_RPC_DEFINITION,
+        buildTaskTreeSnapshot,
+        compactFooterText,
+        formatProgressSummary,
+        formatSidebarLine,
+        sanitizeTerminalText,
+      } = jiti(path.join(CORE, "opencode", "task-rpc-contract.ts"));
+      assert.ok(
+        !JSON.stringify(TASK_TREE_RPC_DEFINITION).includes('"pattern"'),
+        "RPC schemas must never include pattern (OpenCode RPC validator requirement)",
+      );
+      assert.equal(sanitizeTerminalText("hello\x1b[31m\x07world\u202e"), "hello[31mworld");
+      const snap = buildTaskTreeSnapshot({
+        tasks: tasks.list(scope, mB.id),
+        tree: tasks.tree(scope, mB.id),
+        mission: { id: mB.id, title: mB.title },
+        mdPath: autoMdB,
+        ctdPath: autoCtdB,
+      });
+      assert.equal(snap.completed, 1);
+      assert.equal(snap.total, 20);
+      assert.match(formatProgressSummary(snap), /^1\/20 done/);
+      assert.equal(compactFooterText(snap), "Tasks 1/20");
+      assert.match(
+        formatSidebarLine({ title: "A very long deep task branch title that exceeds sidebar width", status: "completed", depth: 1 }, 28),
+        /^  ✓ .{1,24}…$/,
       );
 
       // Concurrent lock retry succeeds when a live lock clears briefly, and still fails when permanently held

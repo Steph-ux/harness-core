@@ -901,7 +901,7 @@ export default {
         try {
           investigation.tick(scope, invNowMs);
           const explicitCov = investigation.coverageSummary(scope);
-          const tasks = taskStore.list(scope);
+          const tasks = taskStore.list(scope, mission?.id);
           const coverage = mergedCoverageSummary(explicitCov, tasks);
           invState = assembleInvestigation({
             observations: knowledge.observationsForSession(proofSessionID, scope, 30),
@@ -1493,9 +1493,69 @@ export default {
     const { addWorkflowTools } = await import(
       path.join(coreRoot(), "opencode", "workflow-tools.ts")
     );
-    const { addLedgerTools } = await import(
+    const { addLedgerTools, exportCoverageMaps } = await import(
       path.join(coreRoot(), "opencode", "ledger-tools.ts")
     );
+    const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await import(
+      path.join(coreRoot(), "opencode", "task-rpc-contract.ts")
+    );
+    let disposeTaskRpc: { dispose?: () => Promise<void> | void } | undefined;
+    if (typeof ctx?.rpc?.register === "function") {
+      try {
+        const rpcModule = "@opencode/plugin/rpc";
+        const { Rpc } = await import(rpcModule);
+        const def = Rpc.define(TASK_TREE_RPC_DEFINITION);
+        disposeTaskRpc = await ctx.rpc.register(def, {
+          snapshot: async () => {
+            const scope = scopeFor(instanceCwd);
+            const mission = platform.active(scope);
+            const missionId = mission?.id;
+            const tasks = taskStore.list(scope, missionId);
+            const tree = taskStore.tree(scope, missionId);
+            const root = mission
+              ? platform.missionRoot(scope, mission.id)
+              : undefined;
+            const mdPath =
+              root && fs.existsSync(path.join(root, "couverture.md"))
+                ? path.join(root, "couverture.md")
+                : null;
+            const ctdPath =
+              root && fs.existsSync(path.join(root, "couverture.ctd"))
+                ? path.join(root, "couverture.ctd")
+                : null;
+            return buildTaskTreeSnapshot({
+              tasks,
+              tree,
+              mission: mission
+                ? { id: mission.id, title: mission.title }
+                : null,
+              mdPath,
+              ctdPath,
+            });
+          },
+          export: async () => {
+            const scope = scopeFor(instanceCwd);
+            const mission = platform.active(scope);
+            try {
+              const res = exportCoverageMaps(
+                { platform, taskStore },
+                scope,
+                mission,
+              );
+              return { mdPath: res.path, ctdPath: res.cherrytree, error: null };
+            } catch (error) {
+              return {
+                mdPath: null,
+                ctdPath: null,
+                error: error instanceof Error ? error.message : String(error),
+              };
+            }
+          },
+        });
+      } catch {
+        /* Host without @opencode/plugin/rpc runtime (e.g. unit test harness). */
+      }
+    }
     await ctx.tool.transform((editor: any) => {
       editor.add({
         name: "cyber_toolbox",
@@ -3811,6 +3871,7 @@ export default {
       if (unloaded) return;
       unloaded = true;
       lifecycleController.abort();
+      void Promise.resolve(disposeTaskRpc?.dispose?.()).catch(() => {});
       // The stores hold open handles on the SQLite files. A plugin that is
       // unloaded leaves them behind: the state directory cannot be removed
       // and the next load opens a second handle on the same file.

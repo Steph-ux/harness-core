@@ -16,11 +16,51 @@ function assertOptionalLedgerId(value: unknown, kind: string): void {
     throw new Error(`Invalid ${kind} id`);
 }
 
+export function exportCoverageMaps(
+  s: { platform: any; taskStore: any },
+  scope: string,
+  mission: any,
+): { path: string; cherrytree: string } {
+  const root = mission ? s.platform.missionRoot(scope, mission.id) : undefined;
+  if (!root)
+    throw new Error(
+      "An engagement root is required to write the coverage map",
+    );
+  assertPlainPath(root);
+  const mdFile = path.join(root, "couverture.md");
+  assertPlainPath(mdFile);
+  atomicWrite(
+    mdFile,
+    s.taskStore.markdown(scope, mission?.id, mission?.title),
+  );
+  const ctdFile = path.join(root, "couverture.ctd");
+  assertPlainPath(ctdFile);
+  atomicWrite(
+    ctdFile,
+    s.taskStore.cherryTreeXml(scope, mission?.id, mission?.title),
+  );
+  return { path: mdFile, cherrytree: ctdFile };
+}
+
+function autoSyncCoverage(
+  s: { platform: any; taskStore: any },
+  scope: string,
+  mission: any,
+): void {
+  const root = mission ? s.platform.missionRoot(scope, mission.id) : undefined;
+  if (!root) return;
+  try {
+    exportCoverageMaps(s, scope, mission);
+  } catch {
+    /* Best-effort sync; explicit action=export surfaces filesystem errors. */
+  }
+}
+
 export function addLedgerTools(editor: any, s: any) {
   editor.add({
     name: "cyber_tasks",
     description:
-      "Maintain the hierarchical engagement task tree (CherryTree-style coverage map exported to couverture.md). Seed branches with action=assets (from entities) or action=coverage, nest sub-steps with action=add + parent, read with tree/markdown, close leaves only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md.",
+      "Maintain the mission-isolated hierarchical engagement task tree (CherryTree-style coverage map auto-synced to couverture.md and couverture.ctd). Seed branches with action=assets (from entities) or action=coverage, nest sub-steps with action=add + parent, read with tree/markdown, close leaves only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md + couverture.ctd.",
     input: {
       type: "object",
       properties: {
@@ -41,7 +81,7 @@ export function addLedgerTools(editor: any, s: any) {
             "coverage",
           ],
           description:
-            "What to do with the task list. tree reads the hierarchy, markdown renders it, export writes couverture.md into the engagement, assets creates one branch per known entity, coverage creates a bounded deep profile.",
+            "What to do with the task list. tree reads the hierarchy, markdown renders it, export writes couverture.md and couverture.ctd into the engagement, assets creates one branch per known entity, coverage creates a bounded deep profile.",
         },
         profile: {
           type: "string",
@@ -75,48 +115,41 @@ export function addLedgerTools(editor: any, s: any) {
     execute: async (input: any, context: any) => {
       const scope = await s.scopeOf(context.sessionID);
       const action = String(input.action);
+      const mission = s.platform.active(scope);
+      const missionId = mission?.id;
       if (action === "add") {
         if (!input.title) throw new Error("add requires a title");
-        return {
-          content: JSON.stringify(
-            s.taskStore.add(scope, {
-              title: input.title,
-              dependsOn: input.dependsOn,
-              parent: input.parent,
-            }),
-          ),
-        };
+        const added = s.taskStore.add(scope, {
+          title: input.title,
+          dependsOn: input.dependsOn,
+          parent: input.parent,
+          missionId,
+        });
+        autoSyncCoverage(s, scope, mission);
+        return { content: JSON.stringify(added) };
       }
       if (action === "list") {
         return {
           content: JSON.stringify({
-            tasks: s.taskStore.list(scope),
-            delegable: s.taskStore.delegable(scope),
+            tasks: s.taskStore.list(scope, missionId),
+            delegable: s.taskStore.delegable(scope, missionId),
           }),
         };
       }
       if (action === "tree")
-        return { content: JSON.stringify(s.taskStore.tree(scope)) };
+        return { content: JSON.stringify(s.taskStore.tree(scope, missionId)) };
       if (action === "markdown")
-        return { content: s.taskStore.markdown(scope) };
+        return {
+          content: s.taskStore.markdown(scope, missionId, mission?.title),
+        };
       if (action === "export") {
-        const mission = s.platform.active(scope),
-          root = mission
-            ? s.platform.missionRoot(scope, mission.id)
-            : undefined;
-        if (!root)
-          throw new Error(
-            "An engagement root is required to write the coverage map",
-          );
-        assertPlainPath(root);
-        const file = path.join(root, "couverture.md");
-        assertPlainPath(file);
-        atomicWrite(file, s.taskStore.markdown(scope));
-        return { content: JSON.stringify({ path: file }) };
+        return {
+          content: JSON.stringify(exportCoverageMaps(s, scope, mission)),
+        };
       }
       if (action === "assets") {
         const existing = new Set(
-          s.taskStore.list(scope).map((entry: any) => entry.title),
+          s.taskStore.list(scope, missionId).map((entry: any) => entry.title),
         );
         const seen = new Set<string>();
         const assets = [
@@ -143,16 +176,18 @@ export function addLedgerTools(editor: any, s: any) {
         const created: string[] = [];
         for (const asset of assets) {
           const title = `${asset.type}:${asset.key}`.slice(0, 200);
-          const parent = s.taskStore.add(scope, { title });
+          const parent = s.taskStore.add(scope, { title, missionId });
           created.push(parent.id);
           for (const step of s.assetSteps(asset.type))
             created.push(
               s.taskStore.add(scope, {
                 title: `${title} — ${step}`,
                 parent: parent.id,
+                missionId,
               }).id,
             );
         }
+        if (created.length) autoSyncCoverage(s, scope, mission);
         return {
           content: JSON.stringify({ assets: assets.length, created }),
         };
@@ -162,7 +197,7 @@ export function addLedgerTools(editor: any, s: any) {
         const profile = s.coverageProfile(profileName);
         const contract = s.coverageContract(profileName);
         const planted = s.taskStore
-          .list(scope)
+          .list(scope, missionId)
           .find(
             (entry: { title: string; parentId?: string }) =>
               entry.title === profile.title && !entry.parentId,
@@ -178,15 +213,20 @@ export function addLedgerTools(editor: any, s: any) {
             }),
           };
         }
-        const root = s.taskStore.add(scope, { title: profile.title });
+        const root = s.taskStore.add(scope, {
+          title: profile.title,
+          missionId,
+        });
         const created = [root.id];
         for (const step of profile.steps)
           created.push(
             s.taskStore.add(scope, {
               title: step,
               parent: root.id,
+              missionId,
             }).id,
           );
+        autoSyncCoverage(s, scope, mission);
         return {
           content: JSON.stringify({
             profile: profileName,
@@ -198,7 +238,7 @@ export function addLedgerTools(editor: any, s: any) {
         };
       }
       if (action === "review") {
-        const packet = s.taskStore.review(scope);
+        const packet = s.taskStore.review(scope, missionId);
         const ids = [
           ...new Set(packet.closed.flatMap((entry: any) => entry.evidence)),
         ];
@@ -215,27 +255,27 @@ export function addLedgerTools(editor: any, s: any) {
         };
       }
       if (!input.id) throw new Error(`${action} requires a task id`);
-      if (action === "start")
-        return {
-          content: JSON.stringify(s.taskStore.start(scope, input.id)),
-        };
+      if (action === "start") {
+        const started = s.taskStore.start(scope, input.id);
+        autoSyncCoverage(s, scope, mission);
+        return { content: JSON.stringify(started) };
+      }
       if (action === "remove") {
         s.taskStore.remove(scope, input.id);
+        autoSyncCoverage(s, scope, mission);
         return {
           content: JSON.stringify({
             removed: input.id,
-            tasks: s.taskStore.list(scope),
+            tasks: s.taskStore.list(scope, missionId),
           }),
         };
       }
       if (action === "block") {
         if (!input.reason)
           throw new Error("a blocked task requires a reason");
-        return {
-          content: JSON.stringify(
-            s.taskStore.block(scope, input.id, input.reason),
-          ),
-        };
+        const blocked = s.taskStore.block(scope, input.id, input.reason);
+        autoSyncCoverage(s, scope, mission);
+        return { content: JSON.stringify(blocked) };
       }
       if (!input.evidence?.length)
         throw new Error(
@@ -244,11 +284,9 @@ export function addLedgerTools(editor: any, s: any) {
       const proven = s.knowledge.evidence(scope, input.evidence);
       if (proven.some((item: any) => !item.success))
         throw new Error("task evidence must be successful observations");
-      return {
-        content: JSON.stringify(
-          s.taskStore.complete(scope, input.id, input.evidence),
-        ),
-      };
+      const completed = s.taskStore.complete(scope, input.id, input.evidence);
+      autoSyncCoverage(s, scope, mission);
+      return { content: JSON.stringify(completed) };
     },
   });
 
@@ -316,7 +354,8 @@ export function addLedgerTools(editor: any, s: any) {
         const nowMs = Date.now();
         s.investigation.tick(scope, nowMs);
         const explicitCov = s.investigation.coverageSummary(scope);
-        const tasks = s.taskStore.list(scope);
+        const missionId = s.platform.active(scope)?.id;
+        const tasks = s.taskStore.list(scope, missionId);
         const coverage =
           typeof s.mergedCoverageSummary === "function"
             ? s.mergedCoverageSummary(explicitCov, tasks)
@@ -409,7 +448,8 @@ export function addLedgerTools(editor: any, s: any) {
       if (action === "surface") {
         if (op === "list") {
           const ec = s.investigation.coverageSummary(scope);
-          const tasks = s.taskStore.list(scope);
+          const missionId = s.platform.active(scope)?.id;
+          const tasks = s.taskStore.list(scope, missionId);
           return {
             content: JSON.stringify(
               typeof s.mergedCoverageSummary === "function"

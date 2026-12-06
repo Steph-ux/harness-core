@@ -216,11 +216,13 @@ export function capsule(
     maxParallel?: number;
   } = {},
 ): Capsule {
+  const missionId = options.mission?.id;
+  const scopedTasks = taskStore.list(scope, missionId);
   const wanted = [
     ...new Set(
-      taskStore
-        .list(scope)
-        .flatMap((task) => (Array.isArray(task.evidence) ? task.evidence : [])),
+      scopedTasks.flatMap((task) =>
+        Array.isArray(task.evidence) ? task.evidence : [],
+      ),
     ),
   ];
   const proofs = new Map<string, CapsuleObservation>();
@@ -239,8 +241,7 @@ export function capsule(
       /* A proof that is gone proves nothing. */
     }
   }
-  const tasks = taskStore
-    .list(scope)
+  const tasks = scopedTasks
     .map(
       (task) =>
         capsuleTask(task) ?? {
@@ -333,7 +334,7 @@ export function capsule(
         tasks.filter((t) => t.status === "blocked").map((t) => t.id),
       );
       const ready = taskStore
-        .delegable(scope)
+        .delegable(scope, missionId)
         .filter((t) => !blockedIds.has(t.id));
       if (ready.length >= 2) {
         delegation = {
@@ -455,7 +456,7 @@ function renderTaskTreeLines(tasks: readonly CapsuleTask[]): string[] {
   if (hiddenCompleted > 0)
     lines.push(`  ... ${hiddenCompleted} earlier completed steps omitted`);
   lines.push(
-    "  Tree actions: cyber_tasks add (parent=<id>), start/complete/block (id), assets, coverage, export -> couverture.md",
+    "  Tree actions: cyber_tasks add (parent=<id>), start/complete/block (id), assets, coverage, export -> couverture.md + couverture.ctd",
   );
   return lines;
 }
@@ -493,7 +494,7 @@ function compactCapsuleText(value: Capsule): string {
   ) {
     lines.push("");
     lines.push(
-      "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=deep|mobile|cloud|harness|gaps, or add with parent) and export couverture.md.",
+      "Task tree: empty — seed a CherryTree-style coverage tree with cyber_tasks (assets, coverage profile=deep|mobile|cloud|harness|gaps, or add with parent); couverture.md + couverture.ctd auto-sync on updates.",
     );
   }
 

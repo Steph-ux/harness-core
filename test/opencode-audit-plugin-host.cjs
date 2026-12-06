@@ -840,7 +840,7 @@ module.exports = async ({ assert, jiti, skip }) => {
       const hKey = `h${String(i).padStart(2, "0")}.example.test`;
       platform.upsertEntity(scopeB, { type: "host", key: hKey, observationIds: [b1.id] });
       if (i < 52) {
-        tStore.add(scopeB, { title: `host:${hKey}` });
+        tStore.add(scopeB, { title: `host:${hKey}`, missionId: mEng.id });
       }
     }
     const assetsRes = JSON.parse(
@@ -857,6 +857,7 @@ module.exports = async ({ assert, jiti, skip }) => {
     const targetMap = path.join(engagement, "couverture.md");
     const realMap = path.join(workspace, "real-map.md");
     fs.writeFileSync(realMap, "real");
+    fs.rmSync(targetMap, { force: true });
     fs.symlinkSync(realMap, targetMap);
     await assert.rejects(
       () =>

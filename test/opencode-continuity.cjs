@@ -355,7 +355,7 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(chunks.some((chunk) => richText.includes(chunk.id)), "recalled references travel in compact text");
 
   // Hierarchical CherryTree task tree renders indented children with IDs, plus cross-session scope carryover.
-  const parentTask = taskStore.add(scope, { title: "domain:example.test" });
+  const parentTask = taskStore.add(scope, { title: "domain:example.test", missionId: mission.id });
   const childTask = taskStore.add(scope, { title: "domain:example.test — tls", parent: parentTask.id });
   platform.upsertEntity(scope, {
     type: "domain",

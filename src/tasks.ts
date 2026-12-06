@@ -59,6 +59,8 @@ export interface Task {
   title: string;
   status: TaskStatus;
   dependsOn: string[];
+  /** Active engagement that owns this branch, when bound to a mission. */
+  missionId?: string;
   /** The parent task, when this one is a sub-step of a larger one. */
   parentId?: string;
   reason?: string;
@@ -189,7 +191,7 @@ export class TaskStore {
   }
 
   private save(scope: string, rows: Task[]): Task[] {
-    if (rows.length > MAX_TASKS)
+    if (rows.length > MAX_TASKS * 5)
       throw new Error(
         "Task capacity reached; archive completed work explicitly",
       );
@@ -198,20 +200,29 @@ export class TaskStore {
     return kept;
   }
 
-  list(scope: string): Task[] {
-    return this.load(scope).map((row) => ({
+  private filterRows(rows: Task[], missionId?: string): Task[] {
+    return missionId === undefined
+      ? rows
+      : rows.filter((row) => row.missionId === missionId);
+  }
+
+  list(scope: string, missionId?: string): Task[] {
+    return this.filterRows(this.load(scope), missionId).map((row) => ({
       ...row,
       dependsOn: [...row.dependsOn],
     }));
   }
 
   /** The review packet: every task with the observations that close it. */
-  review(scope: string): {
+  review(
+    scope: string,
+    missionId?: string,
+  ): {
     open: Task[];
     closed: { task: Task; evidence: string[] }[];
     unproven: Task[];
   } {
-    const rows = this.load(scope);
+    const rows = this.filterRows(this.load(scope), missionId);
     const open: Task[] = [];
     const unproven: Task[] = [];
     const closed: { task: Task; evidence: string[] }[] = [];
@@ -234,8 +245,8 @@ export class TaskStore {
    * Open tasks that can start now: none of their dependencies is still open.
    * Those are the independent items, the only case where delegation pays.
    */
-  delegable(scope: string): Task[] {
-    const rows = this.load(scope);
+  delegable(scope: string, missionId?: string): Task[] {
+    const rows = this.filterRows(this.load(scope), missionId);
     const open = rows.filter(
       (row) => row.status === "pending" || row.status === "in-progress",
     );
@@ -255,10 +266,20 @@ export class TaskStore {
 
   add(
     scope: string,
-    input: { title: string; dependsOn?: string[]; parent?: string },
+    input: {
+      title: string;
+      dependsOn?: string[];
+      parent?: string;
+      missionId?: string;
+    },
   ): Task {
     return this.mutate(scope, () => {
       const title = bounded(input?.title, MAX_TITLE, "task title");
+      let explicitMissionId: string | undefined;
+      if (input?.missionId !== undefined) {
+        if (!identifier(input.missionId)) throw new Error("Invalid mission id");
+        explicitMissionId = input.missionId;
+      }
       let dependsOn: string[] = [];
       if (input?.dependsOn !== undefined) {
         if (
@@ -277,6 +298,7 @@ export class TaskStore {
         throw new Error("Missing task dependency");
       const stamp = now();
       let parentId: string | undefined;
+      let inheritedMissionId: string | undefined;
       if (input?.parent !== undefined) {
         if (!identifier(input.parent)) throw new Error("Invalid parent task id");
         const ancestors: Task[] = [];
@@ -284,6 +306,13 @@ export class TaskStore {
         let cursor = rows.find((row) => row.id === input.parent),
           depth = 1;
         if (!cursor) throw new Error("Unknown parent task");
+        if (
+          explicitMissionId !== undefined &&
+          cursor.missionId !== undefined &&
+          cursor.missionId !== explicitMissionId
+        )
+          throw new Error("Parent task belongs to a different mission");
+        inheritedMissionId = cursor.missionId;
         while (cursor) {
           if (seen.has(cursor.id)) throw new Error("Task tree cycle");
           seen.add(cursor.id);
@@ -316,11 +345,17 @@ export class TaskStore {
         }
         parentId = input.parent;
       }
+      const missionId = explicitMissionId ?? inheritedMissionId;
+      if (rows.filter((r) => r.missionId === missionId).length >= MAX_TASKS)
+        throw new Error(
+          "Task capacity reached; archive completed work explicitly",
+        );
       const task: Task = {
         id: newId(),
         title,
         status: "pending",
         dependsOn,
+        ...(missionId ? { missionId } : {}),
         ...(parentId ? { parentId } : {}),
         createdAt: stamp,
         updatedAt: stamp,
@@ -331,8 +366,8 @@ export class TaskStore {
   }
 
   /** The list as a forest, newest branch last. */
-  tree(scope: string): TaskNode[] {
-    const rows = this.load(scope);
+  tree(scope: string, missionId?: string): TaskNode[] {
+    const rows = this.filterRows(this.load(scope), missionId);
     const nodes = new Map<string, TaskNode>();
     for (const row of rows)
       nodes.set(row.id, {
@@ -351,8 +386,11 @@ export class TaskStore {
   }
 
   /** A Markdown outline a person can read, and an editor like CherryTree can import. */
-  markdown(scope: string): string {
-    const lines = ["# Coverage map", ""];
+  markdown(scope: string, missionId?: string, heading?: string): string {
+    const title = heading?.trim()
+      ? `# Coverage map — ${heading.trim()}`
+      : "# Coverage map";
+    const lines = [title, ""];
     const walk = (nodes: TaskNode[], depth: number) => {
       for (const node of nodes) {
         const mark =
@@ -373,8 +411,84 @@ export class TaskStore {
         walk(node.children, depth + 1);
       }
     };
-    walk(this.tree(scope), 0);
+    walk(this.tree(scope, missionId), 0);
     return lines.join("\n") + "\n";
+  }
+
+  /** Native CherryTree XML (.ctd) representation of the coverage tree. */
+  cherryTreeXml(scope: string, missionId?: string, title?: string): string {
+    const rows = this.filterRows(this.load(scope), missionId);
+    const roots = this.tree(scope, missionId);
+    const counts = {
+      total: rows.length,
+      completed: rows.filter((r) => r.status === "completed").length,
+      inProgress: rows.filter((r) => r.status === "in-progress").length,
+      blocked: rows.filter((r) => r.status === "blocked").length,
+      pending: rows.filter((r) => r.status === "pending").length,
+    };
+    const rootTitle = title?.trim()
+      ? `Coverage map — ${title.trim()}`
+      : "Coverage map";
+    const stampSec = Math.floor(Date.now() / 1000);
+    let nextId = 2;
+
+    const statusIcon = (status: TaskStatus): string =>
+      status === "completed"
+        ? "[x]"
+        : status === "in-progress"
+          ? "[~]"
+          : status === "blocked"
+            ? "[!]"
+            : "[ ]";
+    const statusColor = (status: TaskStatus): string =>
+      status === "completed"
+        ? "#22c55e"
+        : status === "in-progress"
+          ? "#f59e0b"
+          : status === "blocked"
+            ? "#ef4444"
+            : "";
+
+    const renderNode = (node: TaskNode, indent: string): string => {
+      const uid = nextId++;
+      const label = `${statusIcon(node.status)} ${node.title}`;
+      const bold = node.children.length > 0 ? "1" : "0";
+      const fg = statusColor(node.status);
+      const createdSec = unixSec(node.createdAt) || stampSec;
+      const updatedSec = unixSec(node.updatedAt) || createdSec;
+      const bodyLines = [
+        `ID: ${node.id}`,
+        `Status: ${node.status}`,
+        `Created: ${node.createdAt}`,
+        `Updated: ${node.updatedAt}`,
+      ];
+      if (node.dependsOn.length)
+        bodyLines.push(`Depends on: ${node.dependsOn.join(", ")}`);
+      if (node.evidence?.length)
+        bodyLines.push(`Evidence: ${node.evidence.join(", ")}`);
+      if (node.reason) bodyLines.push(`Blocked reason: ${node.reason}`);
+      const body = xmlEscape(bodyLines.join("\n"));
+      const childXml = node.children
+        .map((child) => renderNode(child, `${indent}  `))
+        .join("\n");
+      const open = `${indent}<node unique_id="${uid}" master_id="0" name="${xmlEscape(label)}" prog_lang="custom-colors" tags="${xmlEscape(node.status)}" readonly="0" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="${bold}" foreground="${fg}" ts_creation="${createdSec}" ts_lastsave="${updatedSec}">`;
+      const rich = `${indent}  <rich_text>${body}</rich_text>`;
+      return childXml
+        ? `${open}\n${rich}\n${childXml}\n${indent}</node>`
+        : `${open}\n${rich}\n${indent}</node>`;
+    };
+
+    const summary = [
+      rootTitle,
+      `Total: ${counts.total} | Completed: ${counts.completed} | In progress: ${counts.inProgress} | Blocked: ${counts.blocked} | Pending: ${counts.pending}`,
+    ].join("\n");
+    const childrenXml = roots.map((node) => renderNode(node, "    ")).join("\n");
+    const rootOpen = `  <node unique_id="1" master_id="0" name="${xmlEscape(rootTitle)}" prog_lang="custom-colors" tags="coverage" readonly="0" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="1" foreground="" ts_creation="${stampSec}" ts_lastsave="${stampSec}">`;
+    const rootRich = `    <rich_text>${xmlEscape(summary)}</rich_text>`;
+    const rootBlock = childrenXml
+      ? `${rootOpen}\n${rootRich}\n${childrenXml}\n  </node>`
+      : `${rootOpen}\n${rootRich}\n  </node>`;
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<cherrytree>\n  <bookmarks list=""/>\n${rootBlock}\n</cherrytree>\n`;
   }
 
   private transition(
@@ -484,6 +598,20 @@ export class TaskStore {
   }
 }
 
+const xmlEscape = (value: string): string =>
+  value
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+
+const unixSec = (iso?: string): number => {
+  const ms = Date.parse(iso ?? "");
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+};
+
 const bounded = (value: unknown, max: number, label: string): string => {
   if (typeof value !== "string" || !value.trim())
     throw new Error(`Invalid ${label}`);
@@ -502,6 +630,8 @@ const task = (value: unknown): boolean =>
   typeof (value as Task).title === "string" &&
   STATUS.includes((value as Task).status) &&
   Array.isArray((value as Task).dependsOn) &&
+  ((value as Task).missionId === undefined ||
+    identifier((value as Task).missionId)) &&
   ((value as Task).parentId === undefined ||
     identifier((value as Task).parentId)) &&
   ((value as Task).evidence === undefined ||

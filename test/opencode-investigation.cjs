@@ -1032,6 +1032,17 @@ module.exports = async ({ assert, jiti }) => {
     !seededTreeD.some((d) => d.text.includes("TASK TREE:")),
     "seeded task tree silences the TASK TREE nudge",
   );
+  const openSyncD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({ total: 2, tested: 0, untested: 2 }),
+    completedWithEvidence: 0,
+    observationCount: 6,
+  });
+  assert.ok(
+    openSyncD.some((d) => d.priority === "recommended" && d.text.includes("TASK TREE SYNC:")),
+    "open seeded task tree with >= 5 observations fires TASK TREE SYNC",
+  );
 
   // cyber_process exploit failures trigger BACKTRACK
   const procFailObs = [1, 2, 3].map((i) => ({

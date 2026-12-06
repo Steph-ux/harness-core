@@ -651,6 +651,17 @@ export function directives(state: InvestigationState): Directive[] {
         text: `${cov.blocked} surface(s) blocked. Review if the blocker is still valid or if a workaround exists.`,
       });
     }
+    if (
+      cov.tested === 0 &&
+      cov.untested > 0 &&
+      state.observationCount >= 5 &&
+      state.stagnation.length === 0
+    ) {
+      result.push({
+        priority: "recommended",
+        text: `TASK TREE SYNC: ${cov.untested} task branch(es) remain open with 0 closed despite ${state.observationCount} observations. Close addressed leaves with cyber_tasks action="complete" (passing observation ids) or mark blockers with action="block" — couverture.md and couverture.ctd auto-sync on update.`,
+      });
+    }
   } else if (
     state.stagnation.length === 0 &&
     state.observationCount >= 3 &&
@@ -658,7 +669,7 @@ export function directives(state: InvestigationState): Directive[] {
   ) {
     result.push({
       priority: "recommended",
-      text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=deep|mobile|cloud|harness|gaps, or action="add" with parent), close leaves with observation ids, and export couverture.md.`,
+      text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=deep|mobile|cloud|harness|gaps, or action="add" with parent), close leaves with observation ids, and couverture.md / couverture.ctd will auto-sync.`,
     });
   }
 

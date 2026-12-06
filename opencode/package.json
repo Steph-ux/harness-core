@@ -4,5 +4,10 @@
   "private": true,
   "type": "module",
   "description": "OpenCode adapter for the harness core: immutable observations and evidence-bound tasks.",
-  "main": "./index.ts"
+  "main": "./index.ts",
+  "exports": {
+    ".": "./index.ts",
+    "./tui": "./tui.tsx",
+    "./rpc": "./rpc.mjs"
+  }
 }
