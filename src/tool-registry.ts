@@ -1051,23 +1051,46 @@ export class ToolRegistry {
         .map((entry) => entry.item);
     const matched = rankList(allEntries, query);
     const pool = matched.length ? matched : rankList(allEntries, "");
-    const mcpNamespace = (name: string): string | null => {
-      const m = /^(?:mcp__([a-z0-9-]+)__|([a-z0-9-]+)\.|([a-z0-9-]+)_)/i.exec(name);
-      return m ? (m[1] ?? m[2] ?? m[3]).toLowerCase() : null;
+    const nonMcpNamespaces = new Set(["cyber", "memory", "journal", "harness"]);
+    const mcpNamespace = (
+      name: string,
+    ): { ns: string; explicit: boolean } | null => {
+      const m = /^(?:mcp__([a-z0-9-]+)__|([a-z0-9-]+)\.|([a-z0-9-]+)_)/i.exec(
+        name,
+      );
+      if (!m) return null;
+      const ns = (m[1] ?? m[2] ?? m[3]).toLowerCase();
+      if (nonMcpNamespaces.has(ns)) return null;
+      return { ns, explicit: Boolean(m[1] || m[2]) };
     };
+    const nsStats = new Map<string, { count: number; explicit: boolean }>();
+    for (const item of allEntries) {
+      if (item.origin !== "host") continue;
+      const parsed = mcpNamespace(item.name);
+      if (!parsed) continue;
+      const prev = nsStats.get(parsed.ns);
+      nsStats.set(parsed.ns, {
+        count: (prev?.count ?? 0) + 1,
+        explicit: (prev?.explicit ?? false) || parsed.explicit,
+      });
+    }
+    const mcpServers = [...nsStats.entries()]
+      .filter(([, info]) => info.explicit || info.count >= 2)
+      .map(([ns, info]) => [ns, info.count] as const)
+      .sort((a, b) => a[0].localeCompare(b[0], "en"));
     const selected: ToolCapability[] = [];
     const chosenSet = new Set<ToolCapability>();
     const nsCounts = new Map<string, number>();
     const contextLimit = 10;
-    // Reserve up to 3 slots for top distinct MCP namespaces from the ranked pool
+    // Reserve up to 4 slots for top distinct MCP namespaces from the ranked pool
     // so local HARNESS_TOOL_HOME scripts do not crowd out active MCP servers.
     const reservedMcp: ToolCapability[] = [];
     for (const item of pool) {
-      if (reservedMcp.length >= 3) break;
+      if (reservedMcp.length >= 4) break;
       if (item.origin !== "host") continue;
-      const ns = mcpNamespace(item.name);
-      if (!ns || (nsCounts.get(ns) ?? 0) >= 1) continue;
-      nsCounts.set(ns, 1);
+      const parsed = mcpNamespace(item.name);
+      if (!parsed || (nsCounts.get(parsed.ns) ?? 0) >= 1) continue;
+      nsCounts.set(parsed.ns, 1);
       reservedMcp.push(item);
       chosenSet.add(item);
     }
@@ -1075,28 +1098,35 @@ export class ToolRegistry {
     for (const item of pool) {
       if (selected.length >= remainingBudget) break;
       if (chosenSet.has(item)) continue;
-      const ns = item.origin === "host" ? mcpNamespace(item.name) : null;
-      if (ns && (nsCounts.get(ns) ?? 0) >= 2) continue;
-      if (ns) nsCounts.set(ns, (nsCounts.get(ns) ?? 0) + 1);
+      const parsed = item.origin === "host" ? mcpNamespace(item.name) : null;
+      if (parsed && (nsCounts.get(parsed.ns) ?? 0) >= 2) continue;
+      if (parsed) nsCounts.set(parsed.ns, (nsCounts.get(parsed.ns) ?? 0) + 1);
       selected.push(item);
       chosenSet.add(item);
     }
-    selected.push(...reservedMcp);
     selected.sort((a, b) => originRank(a.origin) - originRank(b.origin));
+    const managedSelected = selected.filter((item) => item.origin === "managed");
+    const otherSelected = selected.filter((item) => item.origin !== "managed");
+    const ordered = [...managedSelected, ...reservedMcp, ...otherSelected];
     const header = [
       "Harness capabilities. The inventory is live and is not proof of tool use.",
       "Before acting, compare applicable tools with cyber_toolbox discover; do not claim unavailable tools were executed.",
+      ...(mcpServers.length
+        ? [
+            `Active MCP servers (${mcpServers.length}): ${mcpServers.map(([ns, n]) => `${ns}(${n})`).join(", ")}. Invoke via available host tools or execute sandbox; inspect with cyber_toolbox discover.`,
+          ]
+        : []),
     ];
     const noMatchNote =
       matched.length === 0
-        ? selected.length > 0
+        ? ordered.length > 0
           ? "No indexed match for query; top available tools:"
           : "No indexed match. Use cyber_toolbox discover with another query or propose an improvement after checking existing tools."
         : "";
     const footer =
       "A validated managed script is immediately callable via the normal permissioned shell/process tool; no new session required.";
     const rows: string[] = [];
-    for (const item of selected) {
+    for (const item of ordered) {
       const line =
         "- " +
         item.name +
@@ -1107,12 +1137,12 @@ export class ToolRegistry {
         (item.description || item.command || "").slice(0, 120);
       const candidate = [...header, ...(noMatchNote ? [noMatchNote] : []), ...rows, line, footer]
         .join("\n");
-      if (candidate.length > 1500) break;
+      if (candidate.length > 2200) break;
       rows.push(line);
     }
     return [...header, ...(noMatchNote ? [noMatchNote] : []), ...rows, footer]
       .join("\n")
-      .slice(0, 1500);
+      .slice(0, 2200);
   }
   /**
    * A conservative command-line hint. Mentions, comments and echo are never

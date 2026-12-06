@@ -42,6 +42,64 @@ export function exportCoverageMaps(
   return { path: mdFile, cherrytree: ctdFile };
 }
 
+export function seedCoverageProfile(
+  s: {
+    taskStore: any;
+    platform: any;
+    coverageProfile: (name: string) => any;
+    coverageContract: (name: string) => any;
+  },
+  scope: string,
+  mission: any,
+  profileName: string,
+): {
+  profile: string;
+  title: string;
+  created: string[];
+  steps: number;
+  contract: any;
+} {
+  const missionId = mission?.id;
+  const profile = s.coverageProfile(profileName);
+  const contract = s.coverageContract(profileName);
+  const planted = s.taskStore
+    .list(scope, missionId)
+    .find(
+      (entry: { title: string; parentId?: string }) =>
+        entry.title === profile.title && !entry.parentId,
+    );
+  if (planted) {
+    return {
+      profile: profileName,
+      title: profile.title,
+      created: [],
+      steps: profile.steps.length,
+      contract,
+    };
+  }
+  const root = s.taskStore.add(scope, {
+    title: profile.title,
+    missionId,
+  });
+  const created = [root.id];
+  for (const step of profile.steps)
+    created.push(
+      s.taskStore.add(scope, {
+        title: step,
+        parent: root.id,
+        missionId,
+      }).id,
+    );
+  autoSyncCoverage(s, scope, mission);
+  return {
+    profile: profileName,
+    title: profile.title,
+    created,
+    steps: profile.steps.length,
+    contract,
+  };
+}
+
 function autoSyncCoverage(
   s: { platform: any; taskStore: any },
   scope: string,
@@ -193,48 +251,10 @@ export function addLedgerTools(editor: any, s: any) {
         };
       }
       if (action === "coverage") {
-        const profileName = String(input.profile ?? "");
-        const profile = s.coverageProfile(profileName);
-        const contract = s.coverageContract(profileName);
-        const planted = s.taskStore
-          .list(scope, missionId)
-          .find(
-            (entry: { title: string; parentId?: string }) =>
-              entry.title === profile.title && !entry.parentId,
-          );
-        if (planted) {
-          return {
-            content: JSON.stringify({
-              profile: profileName,
-              title: profile.title,
-              created: [],
-              steps: profile.steps.length,
-              contract,
-            }),
-          };
-        }
-        const root = s.taskStore.add(scope, {
-          title: profile.title,
-          missionId,
-        });
-        const created = [root.id];
-        for (const step of profile.steps)
-          created.push(
-            s.taskStore.add(scope, {
-              title: step,
-              parent: root.id,
-              missionId,
-            }).id,
-          );
-        autoSyncCoverage(s, scope, mission);
         return {
-          content: JSON.stringify({
-            profile: profileName,
-            title: profile.title,
-            created,
-            steps: profile.steps.length,
-            contract,
-          }),
+          content: JSON.stringify(
+            seedCoverageProfile(s, scope, mission, String(input.profile ?? "")),
+          ),
         };
       }
       if (action === "review") {

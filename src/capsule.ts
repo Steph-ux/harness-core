@@ -456,7 +456,7 @@ function renderTaskTreeLines(tasks: readonly CapsuleTask[]): string[] {
   if (hiddenCompleted > 0)
     lines.push(`  ... ${hiddenCompleted} earlier completed steps omitted`);
   lines.push(
-    "  Tree actions: cyber_tasks add (parent=<id>), start/complete/block (id), assets, coverage, export -> couverture.md + couverture.ctd",
+    "  Tree actions: cyber_tasks add (parent=<id> to deepen each branch with concrete endpoints/vectors), start/complete/block (id), assets, coverage, export -> couverture.md + couverture.ctd",
   );
   return lines;
 }

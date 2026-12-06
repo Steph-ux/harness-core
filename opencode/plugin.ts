@@ -1493,7 +1493,7 @@ export default {
     const { addWorkflowTools } = await import(
       path.join(coreRoot(), "opencode", "workflow-tools.ts")
     );
-    const { addLedgerTools, exportCoverageMaps } = await import(
+    const { addLedgerTools, exportCoverageMaps, seedCoverageProfile } = await import(
       path.join(coreRoot(), "opencode", "ledger-tools.ts")
     );
     const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await import(
@@ -2153,6 +2153,12 @@ export default {
               },
               description: "What the stage produced, for finish.",
             },
+            profile: {
+              type: "string",
+              enum: [...Object.keys(COVERAGE_PROFILES), "none"],
+              description:
+                "Coverage tree profile auto-seeded on create (default: deep, 18 full-spectrum branches; pass none to skip).",
+            },
           },
           required: ["action"],
           additionalProperties: false,
@@ -2164,17 +2170,24 @@ export default {
               throw new Error(
                 "an engagement needs a title and explicit boundaries",
               );
-            return {
-              content: JSON.stringify(
-                platform.createMission(
-                  scope,
-                  input.title,
-                  input.boundaries,
-                  undefined,
-                  input.root,
-                ),
-              ),
-            };
+            const createdMission = platform.createMission(
+              scope,
+              input.title,
+              input.boundaries,
+              undefined,
+              input.root,
+            );
+            const chosenProfile =
+              input.profile === undefined ? "deep" : String(input.profile);
+            if (chosenProfile !== "none") {
+              seedCoverageProfile(
+                { taskStore, platform, coverageProfile, coverageContract },
+                scope,
+                createdMission,
+                chosenProfile,
+              );
+            }
+            return { content: JSON.stringify(createdMission) };
           }
           const id = input.id ?? platform.active(scope)?.id;
           if (!id) throw new Error("a mission id is required");

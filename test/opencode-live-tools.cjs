@@ -504,6 +504,38 @@ module.exports = async ({ assert, jiti }) => {
       if (origExecPathDesc) Object.defineProperty(process, "execPath", origExecPathDesc);
       process.env.PATH = savedPath;
     }
+
+    // Active MCP server namespaces are always surfaced and not evicted by many local PATH scripts.
+    const manyBin = path.join(base, "many-scripts");
+    fs.mkdirSync(manyBin, { recursive: true });
+    for (let i = 0; i < 15; i += 1) {
+      fs.writeFileSync(path.join(manyBin, `recon-script-${String(i).padStart(2, "0")}`), "#!/bin/sh\n# recon scanner\n", { mode: 0o755 });
+    }
+    const savedPathMcp = process.env.PATH;
+    try {
+      process.env.PATH = manyBin;
+      const hostMcpTools = [
+        { name: "burpsuite_proxy_history", description: "Read Burp proxy history for recon" },
+        { name: "burpsuite_start_scan", description: "Start active scan" },
+        { name: "burpsuite_get_scan_issues", description: "List scan issues" },
+        { name: "maltego_osint_domain_to_dns", description: "OSINT domain to DNS entities recon" },
+        { name: "maltego_osint_ip_analyze", description: "OSINT IP analysis" },
+        { name: "playwright_browser_navigate", description: "Navigate browser for web recon" },
+        { name: "playwright_browser_snapshot", description: "Capture DOM snapshot" },
+        { name: "chrome-devtools_list_network_requests", description: "Inspect browser network requests" },
+        { name: "chrome-devtools_evaluate_script", description: "Run page script" },
+      ];
+      const mcpCtx = registry.context(scope, "recon", hostMcpTools);
+      assert.match(
+        mcpCtx,
+        /Active MCP servers \(4\): burpsuite\(3\), chrome-devtools\(2\), maltego\(2\), playwright\(2\)/,
+        "context header summarizes all active MCP server namespaces",
+      );
+      assert.match(mcpCtx, /burpsuite_proxy_history/, "reserved MCP tool is not evicted by local path scripts");
+      assert.match(mcpCtx, /maltego_osint_domain_to_dns/, "second reserved MCP tool stays visible");
+    } finally {
+      process.env.PATH = savedPathMcp;
+    }
   } finally {
     await unloadPlugins();
     if (originalPath === undefined) delete process.env.PATH;

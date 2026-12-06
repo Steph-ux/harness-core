@@ -375,6 +375,36 @@ module.exports = async ({ assert, jiti }) => {
       } finally {
         try { fs.unlinkSync(lockFile); } catch {}
       }
+
+      // cyber_mission action=create auto-seeds deep (18 branches) and syncs couverture.md + couverture.ctd immediately
+      const missionTool = fixture.tools.get("cyber_mission");
+      const engAuto = path.join(workspace, "eng-auto-deep");
+      const createdAuto = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Auto Deep Target",
+          boundaries: "auto-deep.test only",
+          root: engAuto,
+        }, context)).content,
+      );
+      const autoTree = tasks.tree(scope, createdAuto.id);
+      assert.equal(autoTree.length, 1, "auto-seeded mission creates one deep root");
+      assert.equal(autoTree[0].title, "Full-spectrum deep engagement coverage");
+      assert.equal(autoTree[0].children.length, 18, "auto-seeded mission includes all 18 deep branches");
+      assert.ok(fs.existsSync(path.join(engAuto, "couverture.md")), "mission create auto-writes couverture.md");
+      assert.ok(fs.existsSync(path.join(engAuto, "couverture.ctd")), "mission create auto-writes couverture.ctd");
+
+      const engNone = path.join(workspace, "eng-no-seed");
+      const createdNone = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "No Seed Target",
+          boundaries: "none.test only",
+          root: engNone,
+          profile: "none",
+        }, context)).content,
+      );
+      assert.equal(tasks.list(scope, createdNone.id).length, 0, "profile=none skips auto-seeding");
     } finally {
       if (typeof unload === "function") unload();
     }
