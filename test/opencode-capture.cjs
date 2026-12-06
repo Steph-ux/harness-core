@@ -262,6 +262,9 @@ module.exports = async ({ assert, jiti, skip }) => {
     progress: () => {},
     signal: new AbortController().signal,
   };
+  const captureTool = fixture.tools.get("cyber_capture");
+  assert.match(captureTool.description, /playwright.*chrome-devtools/i, "cyber_capture directs web inspection to playwright/chrome-devtools MCP first");
+  assert.match(captureTool.input.properties.observationId.description, /evidence.*browser|browser.*evidence/i, "observationId documents browser and evidence requirement");
   const read = JSON.parse(
     (
       await fixture.tools

@@ -760,7 +760,35 @@ module.exports = async ({ assert, jiti, skip }) => {
       /stale/,
     );
 
-    // The engagement root anchors the deliverables of a mission.
+    // The engagement root anchors the deliverables of a mission and is auto-created when plain and absent.
+    const autoRoot = path.join(work, "auto-created", "nested-target");
+    const autoAnchored = platform.createMission(
+      scope,
+      "Auto-Root Mission",
+      "Local scope",
+      undefined,
+      autoRoot,
+    );
+    assert.ok(fs.statSync(autoRoot).isDirectory(), "missing engagement root directory is auto-created");
+    assert.equal(
+      platform.missionRoot(scope, autoAnchored.id),
+      fs.realpathSync(autoRoot),
+      "auto-created engagement root is stored with the mission",
+    );
+    assert.throws(
+      () => platform.createMission(scope, "File-Root Mission", "Local scope", undefined, docx),
+      /existing directory/,
+      "an existing regular file is refused as an engagement root",
+    );
+    const symRoot = path.join(work, "sym-engagement");
+    fs.symlinkSync(autoRoot, symRoot);
+    assert.throws(
+      () => platform.createMission(scope, "Sym-Root Mission", "Local scope", undefined, symRoot),
+      /Linked or special/,
+      "a symlinked engagement root is refused",
+    );
+    fs.rmSync(symRoot, { force: true });
+
     const engagement = path.join(work, "engagement");
     fs.mkdirSync(engagement, { recursive: true });
     const anchored = platform.createMission(

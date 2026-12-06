@@ -481,7 +481,7 @@ function compactCapsuleText(value: Capsule): string {
     lines.push("");
     lines.push(`Mission ${m.id} "${m.title}" [${m.state}]${stages ? ` — open: ${stages}` : ""}`);
     if (m.closed) lines.push(`  closed: ${m.closed.reason}`);
-    else lines.push("  New target from the operator? Call cyber_mission action=create directly (switches active mission without losing this one; never mix unrelated targets into it).");
+    else lines.push("  New target from the operator? Call cyber_mission action=create FIRST (before any capture or tool call) to switch active mission cleanly without losing this one or saving artifacts into the previous client's folder.");
   }
 
   // ---- hierarchical CherryTree-compatible task tree ----

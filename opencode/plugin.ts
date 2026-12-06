@@ -3136,7 +3136,7 @@ export default {
       editor.add({
         name: "cyber_capture",
         description:
-          "Take a visual attestation linked to an observation. Browser captures use action browser with a url and run on a private display: they never attach to the operator browser, never take a CDP port, and never steal focus. Terminal captures use action evidence. action shot refuses a browser window.",
+          "Take a visual attestation linked to an existing observation (never use this tool to browse or explore a page — inspect web pages with playwright or chrome-devtools MCP first, then pass the resulting observationId here). Browser captures use action browser with observationId plus either file (existing PNG from playwright/chrome-devtools) or url (isolated private-display browser; never attaches to operator browser or CDP port, never steals focus). Terminal captures use action evidence with both processId and observationId. action shot refuses a browser window.",
         input: {
           type: "object",
           properties: {
@@ -3149,7 +3149,7 @@ export default {
             processId: {
               type: "string",
               description:
-                "The finished process whose verified recorded trace is rendered. No command is rerun.",
+                "Required for action evidence (alongside observationId): the finished process whose verified recorded trace is rendered. No command is rerun.",
             },
             window: {
               type: "string",
@@ -3159,11 +3159,12 @@ export default {
             observationId: {
               type: "string",
               description:
-                "The observation the capture attests, for action shot.",
+                "Required for shot, evidence, and browser: the existing observation id (from cyber_memory recent or the prior tool/MCP call) that this capture attests.",
             },
             label: {
               type: "string",
-              description: "A short label for the file, for action shot.",
+              description:
+                "A short label for the file (optional, for shot, evidence, or browser).",
             },
             url: {
               type: "string",

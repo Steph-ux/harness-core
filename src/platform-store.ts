@@ -236,11 +236,15 @@ export class PlatformStore {
     if (typeof value !== "string" || !value.trim())
       throw new Error("An engagement root is required");
     const file = path.resolve(value);
-    assertPlainPath(file);
-    if (!fs.statSync(file).isDirectory())
-      throw new Error("The engagement root must be an existing directory");
     if (path.dirname(file) === file)
       throw new Error("The filesystem root is not an engagement");
+    assertPlainPath(file);
+    if (!fs.existsSync(file)) {
+      fs.mkdirSync(file, { recursive: true, mode: 0o700 });
+      assertPlainPath(file);
+    }
+    if (!fs.statSync(file).isDirectory())
+      throw new Error("The engagement root must be an existing directory");
     return fs.realpathSync(file);
   }
   createMission(
