@@ -527,6 +527,26 @@ module.exports = async ({ assert, jiti }) => {
         /different mission/,
         "cannot depend on a task from another mission",
       );
+
+      // TUI RPC routing & KnowledgeStore.sessionScope fallback
+      store.upsertSession({
+        id: "ses_tui_route",
+        scope,
+        cwd: workspace,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      });
+      assert.equal(store.sessionScope("ses_tui_route"), scope, "sessionScope resolves recorded session scope");
+      assert.equal(store.sessionScope("ses_missing_999"), undefined, "sessionScope returns undefined for unknown session");
+      assert.equal(store.sessionScope("   "), undefined, "sessionScope returns undefined for blank id");
+
+      const tuiSource = fs.readFileSync(path.join(CORE, "opencode", "tui.tsx"), "utf8");
+      assert.match(tuiSource, /props\?\.sessionID/, "TUI slots pass active sessionID");
+      assert.match(tuiSource, /location:\s*\{\s*directory\s*\}/, "TUI RPC forwards session directory location");
+      assert.match(tuiSource, /sessionId:\s*target\.sessionId/, "TUI RPC sends sessionId parameter");
+
+      const pluginSource = fs.readFileSync(path.join(CORE, "opencode", "plugin.ts"), "utf8");
+      assert.match(pluginSource, /knowledge\.sessionScope\(sid\)/, "plugin RPC scope lookup falls back to KnowledgeStore.sessionScope");
     } finally {
       if (typeof unload === "function") unload();
     }

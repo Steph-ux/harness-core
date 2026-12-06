@@ -169,6 +169,18 @@ export class KnowledgeStore implements StorePort {
   private open(): void {
     if (this.closed) throw new Error("Knowledge store is closed");
   }
+  /** Most recently updated scope recorded for a session id, if any. */
+  sessionScope(id: string): string | undefined {
+    this.open();
+    const clean = typeof id === "string" ? id.trim() : "";
+    if (!clean) return undefined;
+    const row = this.db
+      .prepare(
+        "SELECT scope FROM sessions WHERE id=? ORDER BY updated_at DESC LIMIT 1",
+      )
+      .get(clean) as { scope?: unknown } | undefined;
+    return typeof row?.scope === "string" && row.scope ? row.scope : undefined;
+  }
   private session(id: string, scope: string): Row {
     this.open();
     scopeCheck(scope);

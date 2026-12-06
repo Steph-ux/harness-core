@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { spawn } from "node:child_process";
 import { HarnessTasks } from "./rpc.mjs";
 import {
@@ -18,9 +18,38 @@ export default Plugin.define({
   setup(context) {
     const [snapshot, setSnapshot] = createSignal<TaskTreeSnapshot | null>(null);
     const [error, setError] = createSignal<string | null>(null);
+    const [activeSessionId, setActiveSessionId] = createSignal<string | null>(
+      null,
+    );
     let inFlight: Promise<void> | undefined;
+    let inFlightKey: string | undefined;
+    let requestSeq = 0;
     let inMenu = false;
     let disposed = false;
+
+    const currentTarget = () => {
+      const sessionId = activeSessionId();
+      const dataSession =
+        sessionId && typeof context.data?.session?.get === "function"
+          ? context.data.session.get(sessionId)
+          : undefined;
+      const defaultLocation =
+        typeof context.data?.location?.default === "function"
+          ? context.data.location.default()
+          : undefined;
+      const rawDir =
+        dataSession?.location?.directory ??
+        context.location?.directory ??
+        defaultLocation?.directory;
+      const directory =
+        typeof rawDir === "string" && rawDir.trim() ? rawDir.trim() : undefined;
+      return {
+        sessionId,
+        directory,
+        callOpts: directory ? { location: { directory } } : undefined,
+        key: `${sessionId ?? ""}|${directory ?? ""}`,
+      };
+    };
 
     const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
       new Promise<T>((resolve, reject) => {
@@ -37,12 +66,19 @@ export default Plugin.define({
         );
       });
 
-    const refresh = () => {
-      if (inFlight || disposed) return inFlight ?? Promise.resolve();
-      inFlight = (async () => {
+    const refresh = (force = false) => {
+      if (disposed) return Promise.resolve();
+      const target = currentTarget();
+      if (inFlight && !force && inFlightKey === target.key) return inFlight;
+      const seq = ++requestSeq;
+      inFlightKey = target.key;
+      const run = (async () => {
         try {
+          const rpc = context.client.rpc(HarnessTasks);
           const raw = await withTimeout(
-            context.client.rpc(HarnessTasks).snapshot({}),
+            target.callOpts
+              ? rpc.snapshot({ sessionId: target.sessionId }, target.callOpts)
+              : rpc.snapshot({ sessionId: target.sessionId }),
             8000,
             "Task tree RPC timed out",
           );
@@ -53,12 +89,12 @@ export default Plugin.define({
           )
             throw new Error("Invalid task tree response");
           const next = raw as TaskTreeSnapshot;
-          if (!disposed) {
+          if (!disposed && seq === requestSeq) {
             setSnapshot(next);
             setError(null);
           }
         } catch (err) {
-          if (!disposed) {
+          if (!disposed && seq === requestSeq) {
             setError(
               err instanceof Error
                 ? sanitizeTerminalText(err.message, 80)
@@ -66,20 +102,26 @@ export default Plugin.define({
             );
           }
         } finally {
-          inFlight = undefined;
+          if (seq === requestSeq) {
+            inFlight = undefined;
+            inFlightKey = undefined;
+          }
         }
       })();
-      return inFlight;
+      inFlight = run;
+      return run;
     };
 
     const exportMaps = async (): Promise<TaskTreeExportResult> => {
       if (disposed)
         return { mdPath: null, ctdPath: null, error: "Panel disposed" };
       try {
-        const res = (await context.client
-          .rpc(HarnessTasks)
-          .export({})) as TaskTreeExportResult;
-        await refresh();
+        const target = currentTarget();
+        const rpc = context.client.rpc(HarnessTasks);
+        const res = (await (target.callOpts
+          ? rpc.export({ sessionId: target.sessionId }, target.callOpts)
+          : rpc.export({ sessionId: target.sessionId }))) as TaskTreeExportResult;
+        await refresh(true);
         if (disposed) return res;
         if (res.error) {
           context.ui.toast.show({
@@ -166,13 +208,26 @@ export default Plugin.define({
       }
     };
 
-    const TaskTreePanel = () => (
-      <box
-        flexDirection="column"
-        gap={1}
-        paddingTop={1}
-        onMouseDown={() => void openMenu()}
-      >
+    const syncPanelSession = (sessionID?: string) => {
+      const next =
+        typeof sessionID === "string" && sessionID.trim()
+          ? sessionID.trim()
+          : null;
+      if (next !== activeSessionId()) {
+        setActiveSessionId(next);
+        void refresh(true);
+      }
+    };
+
+    const TaskTreePanel = (props?: { sessionID?: string }) => {
+      createEffect(() => syncPanelSession(props?.sessionID));
+      return (
+        <box
+          flexDirection="column"
+          gap={1}
+          paddingTop={1}
+          onMouseDown={() => void openMenu()}
+        >
         <text fg={context.theme.text.base}>Coverage Tree</text>
         <Show when={error()}>
           <text fg={context.theme.text.base} wrapMode="word">
@@ -213,15 +268,19 @@ export default Plugin.define({
         </Show>
         <text fg={context.theme.text.base}>/tasks · /tasks-open</text>
       </box>
-    );
+      );
+    };
 
-    const Compact = () => (
-      <box onMouseDown={() => void openMenu()}>
-        <text fg={context.theme.text.base}>
-          {snapshot() ? compactFooterText(snapshot()!) : "Tasks…"}
-        </text>
-      </box>
-    );
+    const Compact = (props?: { sessionID?: string }) => {
+      createEffect(() => syncPanelSession(props?.sessionID));
+      return (
+        <box onMouseDown={() => void openMenu()}>
+          <text fg={context.theme.text.base}>
+            {snapshot() ? compactFooterText(snapshot()!) : "Tasks…"}
+          </text>
+        </box>
+      );
+    };
 
     context.keymap.layer(() => ({
       mode: "global",
@@ -247,13 +306,15 @@ export default Plugin.define({
 
     const removePanel = context.ui.slot({
       append: "sidebar.content",
-      render: TaskTreePanel,
+      render: (props?: { sessionID?: string }) => (
+        <TaskTreePanel sessionID={props?.sessionID} />
+      ),
     });
     const removeFooter = context.ui.slot({
       append: "prompt.footer.status",
-      render: () => (
+      render: (props?: { sessionID?: string }) => (
         <Show when={context.renderer.width < 120}>
-          <Compact />
+          <Compact sessionID={props?.sessionID} />
         </Show>
       ),
     });

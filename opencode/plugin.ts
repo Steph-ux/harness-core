@@ -1515,7 +1515,15 @@ export default {
             typeof input?.sessionId === "string" && input.sessionId.trim()
               ? input.sessionId.trim()
               : undefined;
-          const scope = sid ? await scopeOf(sid) : scopeFor(instanceCwd);
+          let scope: string | undefined;
+          if (sid) {
+            try {
+              scope = await scopeOf(sid);
+            } catch {
+              scope = scopeCache.get(sid) ?? knowledge.sessionScope(sid);
+            }
+          }
+          if (!scope) scope = scopeFor(instanceCwd);
           const mission = platform.active(scope, sid);
           return { scope, mission };
         };
