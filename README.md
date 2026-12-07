@@ -42,22 +42,46 @@ plugin before reading its catalogue. Then check `harness-core.proof` in
 All procedures and methods shipped under `.opencode/skills/` (`capitaliser-cyber`,
 `rapports-cyber`, `harness-cyber-playbooks`, and the 60 `harness-*` methods)
 are registered dynamically by the plugin from the repository, alongside active
-learned methods. Shipped coverage spans business-logic/adversarial auditing
-(`harness-counter-logic`), Post-Quantum Crypto Readiness
-(`harness-crypto-tls` with browser-ordered `X25519MLKEM768` probes and
-`sshamble`), multi-engine secret scanning (`harness-secret-scan` with
+learned methods. The adapter also registers the TUI Coverage Tree sidebar/footer
+panel (`opencode/tui.tsx`, `/tasks` and `/tasks-open` commands) using OpenTUI's
+native `solid-js` exports (`For`, `Show`, `createEffect`, `createSignal`).
+Shipped playbooks integrate Burp Suite MCP workflows (`burpsuite_repeater_send_request`,
+`burpsuite_collaborator_*`, `burpsuite_intruder_start_attack`,
+`burpsuite_get_proxy_history`, `burpsuite_proxy_get_websockets`) and cover
+business-logic/adversarial auditing (`harness-counter-logic`), modern web/API/auth
+checks (HTTP/2 single-packet concurrency, desync/cache deception, CSPT,
+Next.js/RSC, SAML/MFA/recovery), Active Directory (`harness-ad-enum`, ADCS
+ESC1–ESC16), pivoting (`harness-network-pivot`, `ssh-mcp`/Ligolo/Chisel),
+read-only Cloud/Kubernetes boundaries, mobile (Android/iOS/Flutter), Post-Quantum
+Crypto Readiness (`harness-crypto-tls` with browser-ordered `X25519MLKEM768`
+probes and `sshamble`), multi-engine secret scanning (`harness-secret-scan` with
 `gitleaks`, `trufflehog`, and `kingfisher`), and model-agnostic LLM/prompt-injection
 assessment (`harness-llm-security` from small open-weight runtimes up to frontier
 and agentic applications). To mirror them into `~/.config/opencode/skills/` as
 well, run `node scripts/sync-skills.cjs` (`--dry-run` / `--check` supported).
-The method catalogue is also declared in `src/routing.ts` so the contract can
-be checked anywhere. A failed load never satisfies an enforced route requirement.
+The method catalogue is also declared in `src/routing.ts` (enforced on
+`web`, `auth`, `logic`, `redteam`, `component`, `ad`, `pivot`, `mobile`, `binary`,
+`container`, and `cloud` routes) with a cache-coherent import and fallback on
+host reloads so `cyber_finding create` never accepts a missed load or crashes on
+stale module caches.
 
 ## Guarantees and limits
 
 - Operational observations are immutable and confined to their scope. The
   fingerprint covers the whole output, even beyond the kept excerpt. Inputs and
-  outputs shown to the model are redacted.
+  outputs shown to the model are redacted, and MCP calls returning
+  `result.isError === true` are recorded as failed observations (`success: false`).
+- Exploit findings require both a linked capture and executed `pocs/` proof checked
+  by `isPocEvidence()` (`src/prompt-inject.ts`), which recursively unwraps wrappers
+  (`env`, `sudo`, `timeout`, `proxychains4`, `xargs`, `eval`, `exec`) and rejects
+  passive utilities, inline `-c`/`-e`/`-m`/`-r` spoofs, info-only `--version`/`--help`
+  flags, and non-executing `code` mentions.
+- The investigation engine (`src/investigation.ts`, `src/phases.ts`) isolates state
+  per mission, uses recent-window phase detection (`recentTools`), excludes
+  in-flight `cyber_process` launches/polls from `BACKTRACK` failure streaks, drives
+  `DEEPEN`/`CROSS-REFERENCE` and word-boundary escalation hints from both hypotheses
+  and active platform findings (ignoring `disproven`/`rejected`/`duplicate`), and
+  matches counter-logic vectors against open child subtasks.
 - Launching a command does not prove it succeeded. `cyber_process read`
   (with optional bounded `waitMs` waiting and fail-closed PID/zombie identity
   checks) reads the whole trace and only reports a successful result after a
@@ -127,7 +151,8 @@ priority sorting (`hot` > `elevated` > `standard` > `local-only`):
   bounded (100 entries, 500 characters per summary, 512 KB response cap) and
   enriched with KEV/EPSS/priority.
 - `search`: queries **NVD API v2** (supporting keyword search, direct `cpeName`
-  lookup, CPE version-range matching fallback, and CVSS v3.1/v3.0/v2.0 sorting)
+  lookup, CPE version-range matching fallback, CVSS v3.1/v3.0/v2.0 sorting,
+  and up to 5 prioritized HTTP(S) `Exploit`/advisory/patch `references` per CVE)
   plus local **`searchsploit`** for services, servers, CMS, appliances, and
   firmware. Accepts `filterLocalOnly: true` to omit `local_only` CVEs and
   emits distribution-backport warnings (`detectDistroBackport`) for
@@ -143,19 +168,22 @@ is not a vulnerability until the lookup says so, and a lookup is not an exploit.
 
 Tasks nest: `cyber_tasks add` takes a `parent`, to a bounded depth. `tree`
 returns the hierarchy, `markdown` renders it as an indented checklist, and
-`export` writes `couverture.md` into the declared engagement — the map a
-person, or an outliner such as CherryTree, can read: the target, its branches,
-what is closed with its observations, and what is blocked with its reason.
-`assets` seeds one branch per known entity, with the steps its kind needs: a host
-gets surface, DNS, TLS, HTTP, ports then validation; an account gets OSINT,
-repositories, secrets then validation. Missions start with an empty, organic
-Coverage Tree that the agent builds from real discovered targets (`cyber_tasks add`
-and `assets`), while optional checklist templates (`profile: "auto" | "web" | "ad" | "deep" | ...`
-on mission creation or `cyber_tasks action="coverage"`) remain opt-in. The
-investigation arbiter still emits stagnation/coverage directives and the
-Counter-Logic Gauntlet until every declared surface is addressed or explicitly
-blocked. A branch closes only after its sub-steps, so a target list becomes a
-checklist instead of a paragraph.
+`export` writes `couverture.md` and CherryTree `couverture.ctd` into the declared
+engagement — with synchronized `Coverage map`, read-only `Asset inventory`
+(grouped by asset type), and read-only `Findings` branches so the target, its
+closed observations, and its blocked reasons stay inspectable outside the host.
+`assets` selectively promotes entities into root branches (`types`, `keys`,
+`limit`, returning `inventoryTotal` from the store) so high-volume discovery
+stays in `cyber_entity` / `Asset inventory` while promoted targets expand into
+attack-class sub-tasks (each host gets surface, DNS, TLS, HTTP, ports then
+validation; an account gets OSINT, repositories, secrets then validation). Missions
+start with an empty, organic Coverage Tree that the agent builds from real
+discovered targets (`cyber_tasks add` and `assets`), while optional checklist
+templates (`profile: "auto" | "web" | "ad" | "deep" | ...` on mission creation or
+`cyber_tasks action="coverage"`) remain opt-in. The investigation arbiter still
+emits stagnation/coverage directives and the Counter-Logic Gauntlet until every
+declared surface is addressed or explicitly blocked. A branch closes only after
+its sub-steps, so a target list becomes a checklist instead of a paragraph.
 
 ## Platforms and portability
 
@@ -164,9 +192,12 @@ checklist instead of a paragraph.
 - A tool directory may be a symlink (`/bin` to `/usr/bin`) and a tool may be a
   symlink (`msfconsole` to `/etc/alternatives/msfconsole`): both are resolved to
   a regular executable. Dangling links and directories are ignored.
-- `HARNESS_TOOL_HOME` and `HARNESS_TOOL_PATHS` have no default. Set them to the
-  directories that hold the tools of the installation; nothing about the
-  operator's home is assumed.
+- `HARNESS_TOOL_HOME`, `HARNESS_TOOL_PATHS`, and optional `<stateRoot>/tool-paths`
+  (one ordinary directory per non-comment line) have no default and assume nothing
+  about the operator's home. Both `cyber_toolbox discover` and `isPresent()`
+  resolve executables in `PATH`, user-local bin directories (`GOBIN`, `~/go/bin`,
+  `PIPX_BIN_DIR`, `~/.local/bin`, `~/.cargo/bin`, `~/.local/npm/bin`), and 1-level
+  cloned-repository subdirectories inside configured tool directories.
 - The real-terminal capture uses `qterminal` isolated inside `xvfb-run` when
   available (`HARNESS_CAPTURE_XVFB=off` disables Xvfb isolation). Elsewhere, set
   `HARNESS_CAPTURE_TERMINAL=off`: the trace is rendered as an image by Python 3
@@ -226,10 +257,11 @@ The computation covers the **CVSS 3.1 base score only**, per
 vector or an inconsistent score is refused. Justify the metrics and the
 business risk separately.
 
-`cyber_capture shot` photographs a real window. `evidence` shows a recorded
-trace tied to the process that was read, without replaying it. This second form
-carries `rendered-trace` and must not be presented as a native capture of the
-test.
+`cyber_capture shot` photographs a real window. `evidence` renders a verified
+recorded trace (`rendered-trace` with `processId`) or, when `processId` is
+omitted, a successful non-passive execution/MCP observation (`rendered-observation`,
+refusing internal ledger/memory/editor/skill observations) without re-running it.
+Neither form may be presented as a native live browser capture.
 
 ## Capitalise Cyber
 
@@ -262,6 +294,8 @@ not a server billing cap.
 | `knowledge.sqlite` | Sessions, observations, knowledge, rules and audits |
 | `platform.sqlite` | Missions, findings, sources, artifacts, reports, restitutions and cleanup |
 | `tasks-<scope>.json` | Tasks locked per scope |
+| `investigation-<scope>.json` | Hypotheses and surface coverage per scope/mission |
+| `tool-paths` | Optional custom tool directory list (one path per line) |
 | `processes.json`, `traces/` | Runs, private traces, results and control files |
 | `reports/` | Report snapshots kept by version |
 | `skills/` | Revisions and learned methods |
@@ -349,12 +383,12 @@ session**. Open sessions re-read the index on the next context or call to
 through the existing shell/process tools and their permissions. The plugin does
 not add a native OpenCode tool per script.
 
-- `discover`: ranks commands from `PATH`, from the `HARNESS_TOOL_HOME`
-  directory (no default value), from `HARNESS_TOOL_PATHS`, the managed scripts
-  and the host catalogue tools. A known binary carries its purpose (nmap: port,
-  service and NSE script scanning) from `src/tool-catalog.ts`; an unknown one
-  only says it is an executable. This is not proof of execution. Linked paths
-  are followed when they resolve to a regular file.
+- `discover`: ranks commands from `PATH`, `HARNESS_TOOL_HOME`, `HARNESS_TOOL_PATHS`,
+  `<stateRoot>/tool-paths` (including 1-level cloned-repo subdirectories), managed
+  scripts and the host catalogue tools. A known binary carries its purpose
+  (`nmap`: port, service and NSE script scanning) from `src/tool-catalog.ts`; an
+  unknown one only says it is an executable. This is not proof of execution. Linked
+  paths are followed when they resolve to a regular file.
 - `knowledge-search`: searches a SQLite reference index read-only, by exact
   CVE, CWE, CAPEC or ATT&CK technique identifier, or by full-text terms.
   Set `HARNESS_KNOWLEDGE_DB` to its file; otherwise it looks for
@@ -398,8 +432,8 @@ The context shows a short selection of managed and native tools, **without
 scanning PATH** on every message. The CLI scan is reserved for `discover` and
 `plan`, with a 60-second cache, and `discover refresh:true` to force the update.
 An unreachable `HARNESS_TOOL_HOME` or `HARNESS_TOOL_PATHS` path raises an
-explicit error. Tools with identical names are deduplicated by priority
-managed → host → PATH.
+explicit error (unreadable `<stateRoot>/tool-paths` entries are ignored). Tools
+with identical names are deduplicated by priority managed → host → PATH.
 
 The catalogue is not an execution log. The existing immutable observations carry
 the effective calls. `cyber_toolbox usage` exposes their results and a
@@ -408,10 +442,11 @@ produced the expected effects. No extra audit row is written on each injection
 of the capability block or each operational call.
 
 Acquiring a missing capability follows a fixed order: inventory with `plan`, search
-for an existing maintained tool (starting from the static installable catalog in
-`src/installable.ts`, which covers user-space `go`/`pipx`/`npm` no-`sudo` tools
-such as `fingerprintx`, `sshamble`, `baddns`, `aardwolf`/`ardpscan`, `kingfisher`,
-`garak`, and `promptfoo` alongside `apt` packages like `testssl.sh` and `nmap`),
+for an existing maintained tool (starting from the 76-entry verified static
+catalog in `src/installable.ts` covering `apt`/`pipx`/`go`/`npm`/`cargo` tools
+across AD/ADCS, pivoting, OOB callbacks, mobile, containers, web/API, and LLM
+assessment; tools cloned from Git such as `jwt_tool` or `graphql-cop` stay
+documented in `TOOL_NOTES` and discoverable via `tool-paths`),
 judge the fit, then install it under a bounded rule (pinned version, verified
 checksum, `~/.local/opt`, never root without the operator, never a remote script
 piped into a shell) and record the URL, version, licence and sha256. Adapt only
