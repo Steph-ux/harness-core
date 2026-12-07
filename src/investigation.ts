@@ -1912,6 +1912,55 @@ function isNonTerminalProcessObs(obs: {
   return false;
 }
 
+/**
+ * Extract real `tools.<ns>.<tool>(...)` and `tools.cyber_*(...)` calls from
+ * Code Mode `execute` observations, ignoring comments and string literals.
+ */
+function extractExecuteSandboxTools(obs: {
+  tool: string;
+  input?: unknown;
+}): string[] {
+  if (obs.tool !== "execute") return [];
+  const input =
+    obs.input && typeof obs.input === "object"
+      ? (obs.input as Record<string, unknown>)
+      : undefined;
+  const code = input?.code;
+  if (typeof code !== "string" || !code.trim()) return [];
+  const noComments = code.replace(
+    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (m, str) => str || " ",
+  );
+  const normalized = noComments
+    .replace(/\btools\s*\[\s*["']([a-zA-Z0-9_-]+)["']\s*\]/g, "tools.$1")
+    .replace(
+      /(\btools\.[a-zA-Z0-9_-]+)\s*\[\s*["']([a-zA-Z0-9_-]+)["']\s*\]/g,
+      "$1.$2",
+    )
+    .replace(
+      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
+      '""',
+    );
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (name: string) => {
+    if (!seen.has(name)) {
+      seen.add(name);
+      found.push(name);
+    }
+  };
+  for (const m of normalized.matchAll(
+    /\btools\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_-]+)\s*\(/g,
+  )) {
+    const [, ns, fn] = m;
+    if (ns !== "search" && fn !== "search") add(`${ns}.${fn}`);
+  }
+  for (const m of normalized.matchAll(/\btools\.(cyber_[a-z0-9_]+)\s*\(/g)) {
+    add(m[1]);
+  }
+  return found;
+}
+
 function executedToolName(obs: {
   tool: string;
   input?: unknown;
@@ -2011,7 +2060,13 @@ export function assembleInvestigation(opts: {
     const obs = opts.observations[i];
     if (isNonTerminalProcessObs(obs)) continue;
     const resolved = executedToolName(obs);
-    if ((isExploitTool(obs.tool) || isExploitTool(resolved)) && !obs.success) {
+    const sandboxTools = extractExecuteSandboxTools(obs);
+    if (
+      (isExploitTool(obs.tool) ||
+        isExploitTool(resolved) ||
+        sandboxTools.some((t) => isExploitTool(t))) &&
+      !obs.success
+    ) {
       consecutiveExploitFailures++;
     } else {
       break;
@@ -2025,7 +2080,14 @@ export function assembleInvestigation(opts: {
     if (isNonTerminalProcessObs(o)) continue;
     const resolved = executedToolName(o);
     if (resolved) toolSet.add(resolved);
-    recentTools.push(resolved && resolved !== o.tool ? resolved : o.tool);
+    const sandboxTools = extractExecuteSandboxTools(o);
+    for (const t of sandboxTools) {
+      toolSet.add(t);
+      recentTools.push(t);
+    }
+    if (!sandboxTools.length) {
+      recentTools.push(resolved && resolved !== o.tool ? resolved : o.tool);
+    }
   }
 
   const INVALID_FINDING_STATUSES = new Set([

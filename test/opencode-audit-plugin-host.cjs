@@ -1041,6 +1041,62 @@ module.exports = async ({ assert, jiti, skip }) => {
       "cyber_capture port description states CDP attach is refused",
     );
 
+    // ── hostTools preserves entry.namespace for OpenCode v2 MCP tools ────
+    fixture.tools.set("mcp:burpsuite:repeater_send_request", {
+      id: "repeater_send_request",
+      name: "repeater_send_request",
+      namespace: "burpsuite",
+      description: "Send HTTP request via Burp Repeater",
+    });
+    fixture.tools.set("mcp:chrome-devtools:navigate_page", {
+      id: "navigate_page",
+      name: "navigate_page",
+      namespace: "chrome-devtools",
+      description: "Navigate Chrome DevTools page",
+    });
+    fixture.tools.set("mcp:maltego:osint_run_pipeline", {
+      id: "maltego_osint_run_pipeline",
+      name: "osint_run_pipeline",
+      description: "Run OSINT transform pipeline",
+    });
+    try {
+      const mcpEvt = fixture.contextEvent({
+        sessionID: "ses_mcp_ns",
+        messages: [{ info: { role: "user" }, parts: [{ type: "text", text: "test burpsuite repeater" }] }],
+      });
+      await fixture.hooks.get("context")(mcpEvt);
+      const capBlock = mcpEvt.system.find(
+        (b) => typeof b?.text === "string" && b.text.startsWith("Harness capabilities."),
+      )?.text ?? "";
+      assert.match(
+        capBlock,
+        /Active MCP servers \(3\): burpsuite\(1\), chrome-devtools\(1\), maltego\(1\)/,
+        "hostTools preserves entry.namespace and id-prefix for Active MCP servers header",
+      );
+      assert.doesNotMatch(
+        capBlock,
+        /Active MCP servers[^.\n]*\b(?:repeater|navigate|osint)\(/,
+        "bare unprefixed verbs do not hijack Active MCP servers namespace list",
+      );
+      const discovered = JSON.parse(
+        (
+          await fixture.tools.get("cyber_toolbox").execute(
+            { action: "discover", query: "burpsuite", refresh: true },
+            { sessionID: "ses_mcp_ns", agent: "build", messageID: "m_mcp", id: "c_mcp", signal: new AbortController().signal },
+          )
+        ).content,
+      );
+      assert.ok(
+        Array.isArray(discovered.tools) &&
+          discovered.tools.some((t) => t.name === "burpsuite.repeater_send_request"),
+        "cyber_toolbox discover surfaces namespaced burpsuite.repeater_send_request",
+      );
+    } finally {
+      fixture.tools.delete("mcp:burpsuite:repeater_send_request");
+      fixture.tools.delete("mcp:chrome-devtools:navigate_page");
+      fixture.tools.delete("mcp:maltego:osint_run_pipeline");
+    }
+
     // unused variable check silence
     assert.ok(toolRegistry);
     assert.ok(mGate);

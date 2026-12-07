@@ -31,6 +31,7 @@ module.exports = async ({ assert, jiti }) => {
     mergedCoverageSummary,
   } = inv;
   const { closingGate } = jiti(path.join(CORE, "src", "capsule.ts"));
+  const { detectPhase } = jiti(path.join(CORE, "src", "phases.ts"));
 
   // --- HypothesisTracker ---------------------------------------------------
 
@@ -1369,6 +1370,92 @@ module.exports = async ({ assert, jiti }) => {
   });
   assert.equal(spacedState.consecutiveExploitFailures, 3, "quoted path with spaces counts toward failed PoC streak");
   assert.ok(spacedState.toolsUsed.includes("poc-script"), "quoted path with spaces resolves to poc-script");
+
+  // Code Mode execute sandbox extracts real tools.<ns>.<tool>() and tools.cyber_*() calls
+  const sandboxState = assembleInvestigation({
+    observations: [
+      {
+        tool: "execute",
+        hash: "exec-1",
+        success: true,
+        timestamp: new Date(nowMs - 4000).toISOString(),
+        input: {
+          code: [
+            '// fake comment tools.burpsuite.intruder_start_attack()',
+            'const hint = "tools.maltego.osint_run_pipeline()";',
+            'await tools["chrome-devtools"].navigate_page({ url: "https://example.test" });',
+            'await tools.burpsuite.repeater_send_request({ host: "example.test", port: 443 });',
+            'await tools.cyber_cve({ action: "lookup", ecosystem: "npm", package: "next" });',
+          ].join("\n"),
+        },
+      },
+      {
+        tool: "execute",
+        hash: "exec-2",
+        success: true,
+        timestamp: new Date(nowMs - 3000).toISOString(),
+        input: {
+          code: 'await tools["ssh-mcp"].ssh_exec({ host: "10.0.0.5", command: "id" });',
+        },
+      },
+    ],
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov({ total: 1, tested: 0, untested: 1 }),
+    nowMs,
+  });
+  assert.ok(sandboxState.toolsUsed.includes("burpsuite.repeater_send_request"), "execute sandbox extracts burpsuite.repeater_send_request");
+  assert.ok(sandboxState.toolsUsed.includes("chrome-devtools.navigate_page"), "execute sandbox extracts hyphenated chrome-devtools.navigate_page");
+  assert.ok(sandboxState.toolsUsed.includes("ssh-mcp.ssh_exec"), "execute sandbox extracts hyphenated ssh-mcp.ssh_exec");
+  assert.ok(sandboxState.toolsUsed.includes("cyber_cve"), "execute sandbox extracts tools.cyber_cve()");
+  assert.equal(sandboxState.toolsUsed.includes("burpsuite.intruder_start_attack"), false, "commented MCP calls inside execute are ignored");
+  assert.equal(sandboxState.toolsUsed.includes("maltego.osint_run_pipeline"), false, "string-literal MCP calls inside execute are ignored");
+  const sandboxPhaseInput = {
+    toolsUsed: sandboxState.toolsUsed,
+    recentTools: sandboxState.recentTools,
+    observationCount: sandboxState.observationCount,
+    surfacesTotal: sandboxState.coverage.total,
+    surfacesTested: sandboxState.coverage.tested,
+    surfacesUntested: sandboxState.coverage.untested,
+    surfacesInProgress: sandboxState.coverage.inProgress,
+    confirmedFindings: sandboxState.confirmedFindingsCount ?? 0,
+    consecutiveExploitFailures: sandboxState.consecutiveExploitFailures ?? 0,
+  };
+  assert.equal(
+    detectPhase(sandboxPhaseInput),
+    "exploit",
+    "extracted burpsuite.repeater_send_request drives detectPhase to exploit",
+  );
+  assert.equal(
+    detectPhase({ ...sandboxPhaseInput, confirmedFindings: 1 }),
+    "post-exploit",
+    "extracted ssh-mcp.ssh_exec drives detectPhase to post-exploit with confirmed findings",
+  );
+
+  const execDirs = directives(
+    assembleInvestigation({
+      observations: Array.from({ length: 6 }, (_, i) => ({
+        tool: "execute",
+        hash: `ex-cve-${i}`,
+        success: true,
+        timestamp: new Date(nowMs - (7 - i) * 1000).toISOString(),
+        input: {
+          code: i === 0
+            ? 'await tools.maltego.osint_domain_to_dns({ domain: "example.test" });'
+            : 'await tools.cyber_cve({ action: "search", query: "nginx" });',
+        },
+      })),
+      tasks: [],
+      hypotheses: [],
+      coverage: mkCov({ total: 1, tested: 0, untested: 1 }),
+      nowMs,
+    }),
+  );
+  assert.equal(
+    execDirs.some((d) => d.text.includes("CVE CHECK:")),
+    false,
+    "tools.cyber_cve() called inside execute suppresses redundant CVE CHECK nudge",
+  );
 
   fs.rmSync(ws, { recursive: true, force: true });
 };

@@ -110,10 +110,10 @@ module.exports = async ({ assert, jiti }) => {
     "the closing guidance survives the cap: a new row must be paid for, not truncate the rule",
   );
   const idorRoute = routeFor("test IDOR on /api/users/2");
-  assert.match(idorRoute.block, /burpsuite_repeater_send_request/, "IDOR/authz routes surface Burp Repeater MCP");
+  assert.match(idorRoute.block, /burpsuite\.repeater_send_request/, "IDOR/authz routes surface Burp Repeater MCP");
   assert.ok(idorRoute.block.length <= 900, "authz matched route stays bounded");
   const osintRoute = routeFor("osint email and username investigation");
-  assert.match(osintRoute.block, /maltego_osint_run_pipeline/, "OSINT route surfaces Maltego MCP");
+  assert.match(osintRoute.block, /maltego\.osint_run_pipeline/, "OSINT route surfaces Maltego MCP");
   assert.ok(osintRoute.block.length <= 900, "OSINT matched route stays bounded");
   const counterDirect = routeFor("audit counter-logic inversion pre-mortem");
   assert.ok(counterDirect.ids.includes("counter-logic"), "counter-logic route triggers directly on inversion/pre-mortem");

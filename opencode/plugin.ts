@@ -443,14 +443,54 @@ export default {
         /* Audit failure must not block skill loading. */
       }
     };
+    const hostToolName = (entry: any): string => {
+      const rawName = String(entry?.name ?? entry?.id ?? "").trim();
+      const rawId = typeof entry?.id === "string" ? entry.id.trim() : "";
+      const nsVal = entry?.namespace ?? entry?.server;
+      let rawNs = "";
+      if (typeof nsVal === "string") {
+        rawNs = nsVal.trim();
+      } else if (Array.isArray(nsVal)) {
+        rawNs = nsVal
+          .map((part) => String(part ?? "").trim())
+          .filter(Boolean)
+          .join(".");
+      } else if (
+        nsVal &&
+        typeof nsVal === "object" &&
+        typeof nsVal.name === "string"
+      ) {
+        rawNs = nsVal.name.trim();
+      }
+      if (!rawNs && rawId && rawName && rawId !== rawName) {
+        const escaped = rawName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const match = new RegExp(
+          `^(?:mcp__)?([a-z0-9][a-z0-9._-]*?)(?:__|[._/:])${escaped}$`,
+          "i",
+        ).exec(rawId);
+        if (match?.[1]) rawNs = match[1];
+      }
+      if (rawNs && !/^(?:tools|default)$/i.test(rawNs)) {
+        if (!rawName) return rawNs;
+        if (
+          rawName.startsWith(`${rawNs}.`) ||
+          rawName.startsWith(`${rawNs}_`) ||
+          rawName.startsWith(`mcp__${rawNs}__`)
+        ) {
+          return rawName;
+        }
+        return `${rawNs}.${rawName}`;
+      }
+      return rawName;
+    };
     // Host-provided tools are discovered through the host, not invented in a prompt.
     const hostTools = async () => {
       try {
         const list = await ctx.tool.list();
         return Array.isArray(list)
           ? list.map((entry: any) => ({
-              name: String(entry.name ?? entry.id ?? ""),
-              description: String(entry.description ?? "").slice(0, 300),
+              name: hostToolName(entry),
+              description: String(entry?.description ?? "").slice(0, 300),
             })).filter((entry: any) => entry.name)
           : [];
       } catch {

@@ -154,9 +154,9 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-xss"],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_collaborator_generate_payload",
-      "rea_inspect_web_page",
+      "burpsuite.repeater_send_request",
+      "burpsuite.collaborator_generate_payload",
+      "rea.inspect_web_page",
     ],
     triggers: [
       "xss",
@@ -183,8 +183,8 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-sqli"],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_intruder_start_attack",
+      "burpsuite.repeater_send_request",
+      "burpsuite.intruder_start_attack",
     ],
     triggers: [
       "sqli",
@@ -213,9 +213,9 @@ export const ROUTES: readonly Route[] = [
       "harness-cache-poison",
     ],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_collaborator_generate_payload",
-      "rea_inspect_web_page",
+      "burpsuite.repeater_send_request",
+      "burpsuite.collaborator_generate_payload",
+      "rea.inspect_web_page",
     ],
     triggers: [
       "ssrf",
@@ -274,9 +274,9 @@ export const ROUTES: readonly Route[] = [
     id: "api",
     skills: ["harness-api-testing", "harness-shadow-api"],
     tools: [
-      "burpsuite_get_proxy_history",
-      "burpsuite_repeater_send_request",
-      "rea_inspect_web_page",
+      "burpsuite.get_proxy_history",
+      "burpsuite.repeater_send_request",
+      "rea.inspect_web_page",
     ],
     triggers: [
       "api",
@@ -296,8 +296,8 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-idor", "harness-access-control", "harness-iam"],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_get_proxy_history",
+      "burpsuite.repeater_send_request",
+      "burpsuite.get_proxy_history",
     ],
     triggers: [
       "idor",
@@ -330,8 +330,8 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-jwt", "harness-oauth2"],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_decoder_decode",
+      "burpsuite.repeater_send_request",
+      "burpsuite.decoder_decode",
     ],
     triggers: [
       "jwt",
@@ -361,8 +361,8 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-business-logic", "counter-logic", "harness-logic-cve"],
     tools: [
-      "burpsuite_repeater_send_request",
-      "burpsuite_intruder_start_attack",
+      "burpsuite.repeater_send_request",
+      "burpsuite.intruder_start_attack",
     ],
     triggers: [
       "price",
@@ -418,7 +418,7 @@ export const ROUTES: readonly Route[] = [
     id: "graphql",
     enforce: true,
     skills: ["harness-graphql"],
-    tools: ["burpsuite_repeater_send_request"],
+    tools: ["burpsuite.repeater_send_request"],
     triggers: ["graphql", "introspection", "mutation", "resolver"],
     hint: "Introspection, an allowed field, then a field the identity must not read.",
     label: "graphql",
@@ -429,10 +429,10 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-source-deep", "harness-secret-scan"],
     tools: [
-      "rea_analyze_javascript_application",
-      "rea_export_web_scripts",
-      "rea_recover_javascript_sources",
-      "rea_trace_javascript_semantics",
+      "rea.analyze_javascript_application",
+      "rea.export_web_scripts",
+      "rea.recover_javascript_sources",
+      "rea.trace_javascript_semantics",
     ],
     triggers: [
       "sourcemap",
@@ -461,7 +461,7 @@ export const ROUTES: readonly Route[] = [
       "harness-dns-enum",
       "harness-ct-logs",
     ],
-    tools: ["maltego_osint_domain_to_dns", "rea_inspect_web_page"],
+    tools: ["maltego.osint_domain_to_dns", "rea.inspect_web_page"],
     triggers: [
       "subdomain",
       "recon",
@@ -534,10 +534,10 @@ export const ROUTES: readonly Route[] = [
     enforce: true,
     skills: ["harness-ghidra"],
     tools: [
-      "rea_open_binary",
-      "ghidra_decompile_function",
-      "craft-anything_core_target_open",
-      "craft-anything_core_investigation_show",
+      "rea.open_binary",
+      "ghidra.decompile_function",
+      "craft-anything.core_target_open",
+      "craft-anything.core_investigation_show",
     ],
     triggers: [
       "ghidra",
@@ -590,7 +590,7 @@ export const ROUTES: readonly Route[] = [
       "harness-phone-osint",
       "harness-breach-osint",
     ],
-    tools: ["maltego_osint_run_pipeline", "maltego_osint_extract_entities"],
+    tools: ["maltego.osint_run_pipeline", "maltego.osint_extract_entities"],
     triggers: [
       "email",
       "username",
@@ -726,7 +726,7 @@ export const ROUTES: readonly Route[] = [
     id: "pivot",
     enforce: true,
     skills: ["harness-network-pivot"],
-    tools: ["ssh-mcp_ssh_exec", "ssh-mcp_ssh_tunnel", "cyber_process"],
+    tools: ["ssh-mcp.ssh_exec", "ssh-mcp.ssh_tunnel", "cyber_process"],
     triggers: [
       "pivot",
       "lateral movement",
@@ -922,7 +922,7 @@ export const ROUTES: readonly Route[] = [
     id: "headers",
     enforce: true,
     skills: ["harness-headers"],
-    tools: ["burpsuite_repeater_send_request", "rea_inspect_web_page"],
+    tools: ["burpsuite.repeater_send_request", "rea.inspect_web_page"],
     triggers: [
       "cors",
       "csp",
@@ -1433,7 +1433,7 @@ export const ROUTING_TABLE_BUDGET = 2500;
 export const routingTableHeader = `${ROUTER_MARKER} Mandatory method map. If a row matches, call that skill id before acting: it carries the procedure and evidence contract.`;
 
 export const routingTableFooter =
-  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, rea, ssh-mcp, ghidra. Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
+  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, rea, ssh-mcp, ghidra (execute: tools.<ns>.<tool>). Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
 
 export function routingTable(): string {
   const keptRows: string[] = [];

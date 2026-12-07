@@ -1120,7 +1120,7 @@ export class ToolRegistry {
         .map((entry) => entry.item);
     const matched = rankList(allEntries, query);
     const pool = matched.length ? matched : rankList(allEntries, "");
-    const nonMcpNamespaces = new Set(["cyber", "memory", "journal", "harness"]);
+    const nonMcpNamespaces = new Set(["cyber", "memory", "journal", "harness", "tools", "default"]);
     const mcpNamespace = (
       name: string,
     ): { ns: string; explicit: boolean } | null => {
@@ -1182,7 +1182,7 @@ export class ToolRegistry {
       "Before acting, compare applicable tools with cyber_toolbox discover; do not claim unavailable tools were executed.",
       ...(mcpServers.length
         ? [
-            `Active MCP servers (${mcpServers.length}): ${mcpServers.map(([ns, n]) => `${ns}(${n})`).join(", ")}. Invoke via available host tools or execute sandbox; inspect with cyber_toolbox discover.`,
+            `Active MCP servers (${mcpServers.length}): ${mcpServers.map(([ns, n]) => `${ns}(${n})`).join(", ")}. Discover tools in execute via search({ namespace: "<server>", query: "..." }) and invoke as tools.<server>.<tool>(...) (or tools["<server>"].<tool>(...) when the name contains "-"); also indexed in cyber_toolbox discover.`,
           ]
         : []),
     ];

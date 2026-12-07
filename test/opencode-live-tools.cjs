@@ -533,6 +533,29 @@ module.exports = async ({ assert, jiti }) => {
       );
       assert.match(mcpCtx, /burpsuite_proxy_history/, "reserved MCP tool is not evicted by local path scripts");
       assert.match(mcpCtx, /maltego_osint_domain_to_dns/, "second reserved MCP tool stays visible");
+
+      const dottedMcpTools = [
+        { name: "burpsuite.repeater_send_request", description: "Send HTTP request via Burp Repeater" },
+        { name: "chrome-devtools.navigate_page", description: "Navigate Chrome DevTools page" },
+        { name: "maltego.osint_run_pipeline", description: "Run OSINT transform pipeline" },
+        { name: "playwright.browser_navigate", description: "Navigate Playwright browser" },
+      ];
+      const dottedCtx = registry.context(scope, "recon", dottedMcpTools);
+      assert.match(
+        dottedCtx,
+        /Active MCP servers \(4\): burpsuite\(1\), chrome-devtools\(1\), maltego\(1\), playwright\(1\)/,
+        "context header counts OpenCode v2 dotted MCP namespaces accurately",
+      );
+      assert.match(
+        dottedCtx,
+        /search\(\{ namespace: "<server>"/,
+        "context header gives explicit execute search({ namespace }) syntax",
+      );
+      assert.match(
+        dottedCtx,
+        /tools\.<server>\.<tool>\(\.\.\.\) \(or tools\["<server>"\]\.<tool>\(\.\.\.\)/,
+        "context header documents tools.<server>.<tool> and hyphenated bracket syntax",
+      );
     } finally {
       process.env.PATH = savedPathMcp;
     }
