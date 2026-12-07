@@ -56,7 +56,7 @@ const CATALOG: InstallEntry[] = [
   { name: "kerbrute", method: "go", package: "github.com/ropnop/kerbrute@latest", description: "Kerberos username enumeration and password spraying" },
   { name: "chisel", method: "go", package: "github.com/jpillora/chisel@latest", description: "HTTP/WebSocket TCP/UDP tunnel for pivoting" },
   { name: "crane", method: "go", package: "github.com/google/go-containerregistry/cmd/crane@latest", description: "OCI container registry and manifest inspection CLI" },
-  { name: "ligolo-ng", method: "go", package: "github.com/nicocha30/ligolo-ng/cmd/proxy@latest", binaries: ["ligolo-ng", "ligolo-proxy", "ligolo"], description: "TUN-based pivoting tunnel for internal networks" },
+  { name: "kiterunner", method: "go", package: "github.com/assetnote/kiterunner/cmd/kr@latest", binaries: ["kr", "kiterunner"], description: "Contextual API endpoint and route discovery" },
 
   // --- Python (pipx) ---
   { name: "bbot", method: "pipx", package: "bbot", description: "Attack surface mapping" },
@@ -66,7 +66,6 @@ const CATALOG: InstallEntry[] = [
   { name: "garak", method: "pipx", package: "garak", description: "LLM vulnerability scanner for prompt injection, leaks and encoding bypasses" },
   { name: "arjun", method: "pipx", package: "arjun", description: "HTTP parameter discovery" },
   { name: "dirsearch", method: "pipx", package: "dirsearch", description: "Web path brute force" },
-  { name: "paramspider", method: "pipx", package: "paramspider", description: "Mine parameter names from archived URLs" },
   { name: "waymore", method: "pipx", package: "waymore", description: "Collect URLs from archives" },
   { name: "sqlmap", method: "pipx", package: "sqlmap", description: "SQL injection detection and exploitation" },
   { name: "trufflehog", method: "pipx", package: "trufflehog", description: "Secret detection across repos and files" },
@@ -78,8 +77,6 @@ const CATALOG: InstallEntry[] = [
   { name: "coercer", method: "pipx", package: "coercer", binaries: ["Coercer", "coercer"], description: "Automated Windows authentication coercion over RPC" },
   { name: "mitm6", method: "pipx", package: "mitm6", description: "IPv6 DHCP/DNS takeover for WPAD and NTLM relay audits" },
   { name: "bloodhound-python", method: "pipx", package: "bloodhound", binaries: ["bloodhound-python"], description: "Python BloodHound ingestor for Active Directory paths" },
-  { name: "jwt_tool", method: "pipx", package: "jwt-tool", binaries: ["jwt_tool", "jwt_tool.py"], description: "JWT testing and signature mutation toolkit" },
-  { name: "graphql-cop", method: "pipx", package: "graphql-cop", binaries: ["graphql-cop"], description: "GraphQL configuration and security auditing tool" },
   { name: "frida-tools", method: "pipx", package: "frida-tools", binaries: ["frida", "frida-ps", "frida-trace"], description: "Dynamic mobile and native instrumentation toolkit" },
   { name: "objection", method: "pipx", package: "objection", description: "Runtime mobile exploration powered by Frida" },
   {
@@ -121,7 +118,7 @@ const CATALOG: InstallEntry[] = [
   { name: "jadx", method: "apt", package: "jadx", description: "Android APK/DEX decompiler" },
   { name: "apktool", method: "apt", package: "apktool", description: "Android APK unpacking and smali disassembly" },
   { name: "hcxdumptool", method: "apt", package: "hcxdumptool", description: "Wireless PMKID and EAPOL handshake capture tool" },
-  { name: "kiterunner", method: "apt", package: "kiterunner", binaries: ["kr", "kiterunner"], description: "Contextual API endpoint and route discovery" },
+  { name: "ligolo-ng", method: "apt", package: "ligolo-ng", binaries: ["ligolo-ng", "ligolo-proxy", "ligolo"], description: "TUN-based pivoting tunnel for internal networks" },
   { name: "krbrelayx", method: "apt", package: "krbrelayx", binaries: ["krbrelayx", "krbrelayx.py"], description: "Kerberos unconstrained delegation and RBCD relay toolkit" },
   { name: "wpscan", method: "apt", package: "wpscan", description: "WordPress vulnerability scanning" },
   { name: "exiftool", method: "apt", package: "libimage-exiftool-perl", description: "File metadata extraction" },

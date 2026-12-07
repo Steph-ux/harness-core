@@ -3537,6 +3537,11 @@ export default {
                 "grep",
                 "list",
                 "ls",
+                "skill",
+                "todowrite",
+                "todoread",
+                "question",
+                "task",
                 "cyber_capture",
                 "cyber_tasks",
                 "cyber_finding",
@@ -3545,6 +3550,15 @@ export default {
                 "cyber_entity",
                 "cyber_source",
                 "cyber_investigation",
+                "cyber_memory",
+                "cyber_method",
+                "cyber_lessons",
+                "cyber_review",
+                "cyber_approval",
+                "cyber_verification",
+                "cyber_toolbox",
+                "cyber_capitalise",
+                "cyber_cleanup",
               ]);
               const toolName = String(proof.tool ?? "").trim();
               if (!toolName || nonExecTools.has(toolName.toLowerCase())) {

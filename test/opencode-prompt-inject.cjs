@@ -352,6 +352,15 @@ module.exports = async ({ assert, jiti }) => {
     { command: "git status pocs/fake.py" },
     { command: "sha256sum pocs/fake.py" },
     { command: `bash -ec "python3 -c 'print(\\"pocs/fake.py\\")'"` },
+    { command: `python3 -c"print('pocs/fake.py')"` },
+    { command: `bash -c"echo pocs/fake.py"` },
+    { command: `node --eval="console.log('pocs/fake.py')"` },
+    { command: `perl -e"print 'pocs/fake.py'"` },
+    { command: `php -r"echo 'pocs/fake.py';"` },
+    { command: `python3.12 -c "print('pocs/fake.py')"` },
+    { command: `sh -c "bash -c 'echo pocs/fake.py'"` },
+    { command: `sh -c "x=pocs/fake.py"` },
+    { command: "xargs echo pocs/fake.py" },
   ]) {
     assert.equal(
       isPocEvidence(bypass, "ok", "shell"),
@@ -363,6 +372,7 @@ module.exports = async ({ assert, jiti }) => {
     { command: "python3 -u pocs/real.py" },
     { command: "node pocs/real.js -e foo" },
     { command: 'bash -ec "python3 pocs/real.py"' },
+    { command: "python3 'pocs/my poc.py'" },
   ]) {
     assert.equal(
       isPocEvidence(valid, "ok", "shell"),

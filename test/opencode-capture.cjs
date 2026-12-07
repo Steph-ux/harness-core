@@ -605,6 +605,20 @@ module.exports = async ({ assert, jiti, skip }) => {
       /requires an execution or external tool observation/,
       "passive read_file observation is refused by evidence capture",
     );
+    const skillObsId = observationId("ses_cap", "call-skill-load");
+    await fixture.hooks.get("execute.after")({
+      tool: "skill",
+      sessionID: "ses_cap",
+      id: "call-skill-load",
+      input: { name: "harness-xss" },
+      status: "completed",
+      result: { content: "loaded skill text" },
+    });
+    await assert.rejects(
+      () => call({ action: "evidence", observationId: skillObsId }),
+      /requires an execution or external tool observation/,
+      "internal skill load observation is refused by evidence capture",
+    );
 
     await assert.rejects(
       () =>
