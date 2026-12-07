@@ -16,6 +16,7 @@ import { assertPlainPath, atomicWrite, newId, now } from "./util";
 import {
   phaseDirective,
   detectPhase,
+  classifyToolPhase,
   counterLogicGauntlet,
   type PhaseInput,
   isExploitTool,
@@ -532,6 +533,12 @@ export interface InvestigationState {
   confirmedFindingTitles?: readonly string[];
   /** Consecutive failed exploit-class tool calls (for 3-failure backtrack). */
   consecutiveExploitFailures?: number;
+  /** Recorded entity count in cyber_entity (undefined when omitted). */
+  entityCount?: number;
+  /** Mission stage currently in RUNNING state, if any. */
+  missionOpenStage?: string;
+  /** Active MCP server namespaces available to the session. */
+  availableMcpServers?: readonly string[];
 }
 
 export interface Directive {
@@ -676,22 +683,41 @@ export function directives(state: InvestigationState): Directive[] {
     }
     if (
       cov.tested === 0 &&
+      cov.blocked === 0 &&
       cov.untested > 0 &&
-      state.observationCount >= 5 &&
-      state.stagnation.length === 0
+      state.observationCount >= 5
     ) {
       result.push({
-        priority: "recommended",
-        text: `TASK TREE SYNC: ${cov.untested} task branch(es) remain open with 0 closed despite ${state.observationCount} observations. Close addressed leaves with cyber_tasks action="complete" (passing observation ids) or mark blockers with action="block" — couverture.md and couverture.ctd auto-sync on update.`,
+        priority: state.observationCount >= 12 ? "mandatory" : "recommended",
+        text:
+          state.observationCount >= 12
+            ? `TASK TREE SYNC: STOP — ${cov.untested} task branch(es) remain open with 0 closed despite ${state.observationCount} observations. Update cyber_tasks now (start, complete with observation ids from cyber_memory recent, or block with reason) so couverture.md and couverture.ctd reflect reality.`
+            : `TASK TREE SYNC: ${cov.untested} task branch(es) remain open with 0 closed despite ${state.observationCount} observations. Close addressed leaves with cyber_tasks action="complete" (passing observation ids) or mark blockers with action="block" — couverture.md and couverture.ctd auto-sync on update.`,
+      });
+    } else if (
+      cov.total >= 3 &&
+      cov.untested > 0 &&
+      cov.inProgress === 0 &&
+      cov.tested + cov.blocked > 0 &&
+      cov.tested + cov.blocked < cov.total &&
+      state.observationCount >= 20
+    ) {
+      const currentPct = addressedPct(cov) ?? 0;
+      result.push({
+        priority:
+          state.observationCount >= 30 && currentPct < 40
+            ? "mandatory"
+            : "recommended",
+        text: `TASK TREE SYNC: ${cov.untested} of ${cov.total} task branch(es) remain untouched (${currentPct}% addressed) with ${state.observationCount} observations. Start an open branch with cyber_tasks action="start", close tested ones with observation ids, or block inapplicable ones with a reason.`,
       });
     }
   } else if (
-    state.stagnation.length === 0 &&
     state.observationCount >= 3 &&
-    state.completedWithEvidence === 0
+    state.completedWithEvidence === 0 &&
+    (state.stagnation.length === 0 || state.observationCount >= 12)
   ) {
     result.push({
-      priority: "recommended",
+      priority: state.observationCount >= 12 ? "mandatory" : "recommended",
       text: `TASK TREE: ${state.observationCount} observations recorded with no coverage tree. Seed a CherryTree-style task hierarchy with cyber_tasks (action="assets" from entities, action="coverage" profile=web|ad|mobile|cloud|binary|deep|harness|gaps, or action="add" with parent), close leaves with observation ids, and couverture.md / couverture.ctd will auto-sync.`,
     });
   }
@@ -730,13 +756,16 @@ export function directives(state: InvestigationState): Directive[] {
   }
 
   // Shallow testing guard: a surface tested with a single observation and no
-  // deepening hypothesis is likely superficial. Only fire when there's room
-  // to deepen (other surfaces are covered, so this isn't a breadth problem).
-  if (cov.total > 0 && cov.tested > 0 && cov.untested === 0 && activeH.length === 0) {
+  // deepening hypothesis is likely superficial. Trigger when all surfaces are
+  // covered OR when 3+ surfaces were closed with just 1 observation each.
+  if (cov.total > 0 && cov.tested > 0 && activeH.length === 0) {
     const shallow = cov.surfaces.filter(
       (s) => s.state === "tested" && s.evidence.length === 1,
     );
-    if (shallow.length > 0 && shallow.length >= cov.tested / 2) {
+    const mostlySingleObs =
+      (cov.untested === 0 && shallow.length >= cov.tested / 2) ||
+      (cov.tested >= 3 && shallow.length >= Math.ceil(cov.tested * 0.7));
+    if (shallow.length > 0 && mostlySingleObs) {
       result.push({
         priority: "recommended",
         text: `SHALLOW TESTING: ${shallow.length} surface(s) tested with a single observation each (${shallow.slice(0, 3).map((s) => s.label).join(", ")}). Depth matters: a surface tested once may hide subtler vulnerabilities. Pick the highest-value one and test it with a different technique.`,
@@ -778,6 +807,65 @@ export function directives(state: InvestigationState): Directive[] {
     result.push({
       priority: "recommended",
       text: 'CVE CHECK: Reconnaissance tools ran but no CVE lookup was performed. Use cyber_cve action="lookup"/"batch" for OSV packages and cyber_cve action="search" (NVD + searchsploit) for services, servers, CMS, appliances, or firmware (or run trivy/retire on collected artifacts). Known CVEs are low-hanging fruit.',
+    });
+  }
+
+  // Entity inventory discipline: without cyber_entity records, downstream asset
+  // tracking and CherryTree Asset inventory remain blind.
+  if (state.entityCount === 0 && state.observationCount >= 10) {
+    result.push({
+      priority: state.observationCount >= 20 ? "mandatory" : "recommended",
+      text: `ENTITY INVENTORY: ${state.observationCount} observations recorded with 0 entities in cyber_entity. Record discovered hosts, subdomains, URLs, API endpoints, services, technologies, and accounts via cyber_entity action="upsert" (citing observationIds) so the attack surface and CherryTree inventory stay complete.`,
+    });
+  }
+
+  // Deep tool breadth: generic curl/bash checks alone leave endpoints,
+  // parameters, JS bundles, and specialized vuln classes under-explored.
+  if (
+    Array.isArray(state.toolsUsed) &&
+    state.toolsUsed.length > 0 &&
+    state.observationCount >= 15 &&
+    hasHttpTools
+  ) {
+    const hasSpecializedTool = [...used].some((t) => {
+      if (t === "cyber_source" || t === "cyber_entity" || t === "poc-script")
+        return false;
+      const p = classifyToolPhase(t);
+      return p === "enumerate" || p === "exploit";
+    });
+    if (!hasSpecializedTool) {
+      const mcpList = (state.availableMcpServers ?? [])
+        .map((s) => String(s).trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      const mcpHint = mcpList.length
+        ? `, or active MCP servers: ${mcpList.join(", ")}`
+        : "";
+      result.push({
+        priority: state.observationCount >= 30 ? "mandatory" : "recommended",
+        text: `DEEP COVERAGE / TOOL BREADTH: ${state.observationCount} observations rely on generic HTTP/shell probes with no active enumeration or specialized security scanner/proxy recorded. Go deeper across every axis: run active endpoint/parameter/JS discovery (ffuf, katana, arjun, secret/JS bundle audit, nuclei) and specialized testers (dalfox, sqlmap, jwt_tool${mcpHint}) rather than stopping at surface curl checks.`,
+      });
+    }
+  }
+
+  // Stage synchronization: prevent remaining stuck in early RUNNING mission
+  // nodes while findings or deep observations accumulate.
+  if (
+    state.missionOpenStage === "recon" &&
+    (totalConfirmed > 0 || state.observationCount >= 25)
+  ) {
+    result.push({
+      priority: "mandatory",
+      text: `STAGE SYNC: Mission stage "recon" is still RUNNING despite ${state.observationCount} observations${totalConfirmed ? ` and ${totalConfirmed} finding(s)` : ""}. Finish "recon" with cyber_mission action="finish" (citing its successful observation ids) and advance sequentially through "enumeration" -> "analysis" -> "validation".`,
+    });
+  } else if (
+    state.missionOpenStage === "enumeration" &&
+    totalConfirmed >= 2 &&
+    state.observationCount >= 40
+  ) {
+    result.push({
+      priority: "recommended",
+      text: `STAGE SYNC: Mission stage "enumeration" is still RUNNING with ${totalConfirmed} finding(s) recorded. Finish "enumeration" with cyber_mission action="finish" and claim "analysis" to keep mission stages aligned.`,
     });
   }
 
@@ -1627,9 +1715,11 @@ export function surfacesFromTasks(
     reason?: string;
   }[],
 ): SurfaceCoverage[] {
-  return tasks
-    .filter((t) => !t.parentId)
-    .map((t) => {
+  const roots = tasks.filter((t) => !t.parentId);
+  const children =
+    roots.length === 1 ? tasks.filter((t) => t.parentId === roots[0].id) : [];
+  const tracked = roots.length === 1 && children.length >= 2 ? children : roots;
+  return tracked.map((t) => {
       const proven = t.status === "completed" && (t.evidence?.length ?? 0) > 0;
       const reason = typeof t.reason === "string" ? t.reason.trim() : "";
       const blocked = t.status === "blocked" && reason.length > 0;
@@ -2343,6 +2433,9 @@ export function assembleInvestigation(opts: {
   }[];
   coverage: ReturnType<CoverageMap["summary"]>;
   nowMs: number;
+  entityCount?: number;
+  missionOpenStage?: string;
+  availableMcpServers?: readonly string[];
 }): InvestigationState {
   const calls: ToolCall[] = opts.observations.map((o) => ({
     tool: o.tool,
@@ -2453,6 +2546,11 @@ export function assembleInvestigation(opts: {
     ...(subtaskLabels.length ? { subtaskLabels } : {}),
     ...(confirmedFindingTitles.length ? { confirmedFindingTitles } : {}),
     ...(confirmedFindingsCount > 0 ? { confirmedFindingsCount } : {}),
+    ...(opts.entityCount !== undefined ? { entityCount: opts.entityCount } : {}),
+    ...(opts.missionOpenStage ? { missionOpenStage: opts.missionOpenStage } : {}),
+    ...(opts.availableMcpServers?.length
+      ? { availableMcpServers: opts.availableMcpServers }
+      : {}),
     consecutiveExploitFailures,
   };
 }

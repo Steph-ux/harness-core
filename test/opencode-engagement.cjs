@@ -886,6 +886,90 @@ module.exports = async ({ assert, jiti }) => {
   );
   assert.ok(layoutMission.id, "layout mission was created cleanly");
 
+  // Seeding tasks enforces coverage before finishing analysis/validation and reminds on cyber_finding create.
+  const gatedMission = JSON.parse(
+    (
+      await mission({
+        action: "create",
+        title: "Task Gated Mission",
+        boundaries: "10.0.0.60 only",
+        profile: "web",
+      })
+    ).content,
+  );
+  await mission({ action: "approve-scope", id: gatedMission.id });
+  const reconObs = observation("obs-gated-ok", "probe ok\n");
+  const findingWithPendingTasks = JSON.parse(
+    (
+      await finding({
+        ...proposal,
+        missionId: gatedMission.id,
+        evidence: [reproduction.id, control.id],
+      })
+    ).content,
+  );
+  assert.match(
+    String(findingWithPendingTasks._taskSyncReminder ?? ""),
+    /pending.*cyber_tasks/i,
+    "cyber_finding create reminds the model when all seeded mission tasks are still pending",
+  );
+  for (const [stg, role] of [
+    ["recon", "recon-agent"],
+    ["enumeration", "recon-agent"],
+  ]) {
+    const l = JSON.parse((await mission({ action: "claim", id: gatedMission.id, node: stg, owner: role })).content);
+    await mission({
+      action: "finish",
+      id: gatedMission.id,
+      node: stg,
+      lease: l,
+      results: [{ role, status: "completed", summary: `${stg} ok`, observationIds: [reconObs.id] }],
+    });
+  }
+  const analysisLease = JSON.parse(
+    (await mission({ action: "claim", id: gatedMission.id, node: "analysis", owner: "web-agent" })).content,
+  );
+  await assert.rejects(
+    () =>
+      mission({
+        action: "finish",
+        id: gatedMission.id,
+        node: "analysis",
+        lease: analysisLease,
+        results: [{ role: "web-agent", status: "completed", summary: "done", observationIds: [reconObs.id] }],
+      }),
+    /task tree coverage is 0%/i,
+    "analysis stage finish refuses to complete while seeded mission tasks remain at 0% coverage",
+  );
+  const seededTasks = JSON.parse(
+    (
+      await fixture.tools.get("cyber_tasks").execute(
+        { action: "list" },
+        { sessionID: "ses_eng", agent: "build", messageID: "msg_eng", id: "call_eng", progress: () => {}, signal: new AbortController().signal },
+      )
+    ).content,
+  ).tasks;
+  const leaves = seededTasks.filter((t) => t.parentId);
+  for (const leaf of leaves.slice(0, Math.ceil(leaves.length * 0.65))) {
+    await fixture.tools.get("cyber_tasks").execute(
+      { action: "complete", id: leaf.id, evidence: [reconObs.id] },
+      { sessionID: "ses_eng", agent: "build", messageID: "msg_eng", id: "call_eng", progress: () => {}, signal: new AbortController().signal },
+    );
+  }
+  await mission({
+    action: "finish",
+    id: gatedMission.id,
+    node: "analysis",
+    lease: analysisLease,
+    results: [{ role: "web-agent", status: "completed", summary: "done", observationIds: [reconObs.id] }],
+  });
+  const finishedAnalysis = platform.mission(scope, gatedMission.id);
+  assert.equal(
+    finishedAnalysis.nodes.find((n) => n.id === "analysis")?.state,
+    "COMPLETED",
+    "analysis finishes once >=60% of child task axes are addressed with evidence",
+  );
+
   knowledge.close();
   platform.close();
   await unloadPlugins();

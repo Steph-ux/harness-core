@@ -1510,5 +1510,111 @@ module.exports = async ({ assert, jiti }) => {
   assert.equal(advState.toolsUsed.includes("poc-script"), false, "curl -o pocs/fake.py is not classified as poc-script");
   assert.equal(advState.recentTools.includes("cyber_process"), false, "cyber_process prune is ignored as non-terminal bookkeeping");
 
+  // Single-root profile container maps child axes as surfaces rather than stalling at 0/1 (0%).
+  const profileTasks = [
+    { id: "root-web", title: "Web and API deep engagement coverage", status: "pending" },
+    { id: "c1", parentId: "root-web", title: "Recon", status: "completed", evidence: ["obs-1"] },
+    { id: "c2", parentId: "root-web", title: "SQLi", status: "blocked", reason: "No SQL backend" },
+    { id: "c3", parentId: "root-web", title: "XSS", status: "pending" },
+  ];
+  const profileCov = taskCoverageSummary(profileTasks);
+  assert.equal(profileCov.total, 3, "single-root container profile tracks child axes as surfaces");
+  assert.equal(profileCov.tested, 1, "completed child with evidence increments tested");
+  assert.equal(profileCov.blocked, 1, "blocked child increments blocked");
+  assert.equal(profileCov.untested, 1, "pending child stays untested");
+  assert.equal(addressedPct(profileCov), 67, "single-root profile reaches 67% once 2/3 children are addressed");
+
+  // TASK TREE SYNC still fires (and escalates to mandatory at 12+ obs) even when stagnation is non-empty.
+  const stalledSyncD = directives({
+    hypotheses: [],
+    stagnation: [{ kind: "no-progress", detail: "16 tasks open", severity: "critical" }],
+    coverage: mkCov({ total: 15, tested: 0, untested: 15 }),
+    completedWithEvidence: 0,
+    observationCount: 18,
+  });
+  assert.ok(
+    stalledSyncD.some((d) => d.priority === "mandatory" && d.text.includes("TASK TREE SYNC:")),
+    "TASK TREE SYNC escalates to mandatory and is not silenced by stagnation",
+  );
+
+  // SHALLOW TESTING triggers before 100% coverage when 3+ axes have only 1 observation each.
+  const partialShallowD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({
+      total: 6,
+      tested: 3,
+      untested: 3,
+      surfaces: [
+        { id: "a", label: "CORS", state: "tested", evidence: ["o1"] },
+        { id: "b", label: "Headers", state: "tested", evidence: ["o2"] },
+        { id: "c", label: "Session", state: "tested", evidence: ["o3"] },
+        { id: "d", label: "SQLi", state: "untested", evidence: [] },
+        { id: "e", label: "IDOR", state: "untested", evidence: [] },
+        { id: "f", label: "SSRF", state: "untested", evidence: [] },
+      ],
+    }),
+    completedWithEvidence: 3,
+    observationCount: 16,
+  });
+  assert.ok(
+    partialShallowD.some((d) => d.text.includes("SHALLOW TESTING:")),
+    "SHALLOW TESTING fires before 100% coverage when 3+ surfaces are rubber-stamped with 1 observation",
+  );
+
+  // ENTITY INVENTORY, DEEP COVERAGE / TOOL BREADTH, and STAGE SYNC directives.
+  const shallowCurlD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({ total: 5, tested: 0, untested: 5 }),
+    completedWithEvidence: 0,
+    observationCount: 30,
+    toolsUsed: ["curl", "shell"],
+    entityCount: 0,
+    missionOpenStage: "recon",
+    confirmedFindingsCount: 2,
+    availableMcpServers: ["burpsuite", "playwright"],
+  });
+  assert.ok(
+    shallowCurlD.some((d) => d.priority === "mandatory" && d.text.includes("ENTITY INVENTORY:")),
+    "0 entities after 20+ observations emits mandatory ENTITY INVENTORY directive",
+  );
+  const breadthD = shallowCurlD.find((d) => d.text.includes("DEEP COVERAGE / TOOL BREADTH:"));
+  assert.ok(breadthD && breadthD.priority === "mandatory", "curl/shell-only HTTP testing emits mandatory tool breadth directive");
+  assert.ok(
+    breadthD.text.includes("burpsuite") && breadthD.text.includes("playwright"),
+    "tool breadth directive hints available active MCP servers",
+  );
+  assert.ok(
+    shallowCurlD.some((d) => d.priority === "mandatory" && d.text.includes("STAGE SYNC:")),
+    "open recon stage with findings emits mandatory STAGE SYNC directive",
+  );
+
+  const deepToolsD = directives({
+    hypotheses: [],
+    stagnation: [],
+    coverage: mkCov({ total: 5, tested: 1, untested: 4 }),
+    completedWithEvidence: 1,
+    observationCount: 30,
+    toolsUsed: ["curl", "burpsuite.repeater_send_request", "ffuf"],
+    entityCount: 4,
+    missionOpenStage: "validation",
+  });
+  assert.equal(
+    deepToolsD.some((d) => d.text.includes("DEEP COVERAGE / TOOL BREADTH:")),
+    false,
+    "specialized enumerators and Burp MCP silence DEEP COVERAGE / TOOL BREADTH",
+  );
+  assert.equal(
+    deepToolsD.some((d) => d.text.includes("ENTITY INVENTORY:")),
+    false,
+    "populated entityCount silences ENTITY INVENTORY",
+  );
+  assert.equal(
+    deepToolsD.some((d) => d.text.includes("STAGE SYNC:")),
+    false,
+    "validation stage does not trigger recon STAGE SYNC",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

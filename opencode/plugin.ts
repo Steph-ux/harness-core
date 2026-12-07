@@ -304,6 +304,7 @@ export default {
       directives,
       investigationBlock,
       INVESTIGATION_MARKER,
+      CONCLUSION_THRESHOLD,
     } = await importFresh(path.join(coreRoot(), "src", "investigation.ts"));
     const routingMod = await importFresh(
       path.join(coreRoot(), "src", "routing.ts"),
@@ -1149,31 +1150,14 @@ export default {
         let invSummary: any;
         let invTasks: any[] = [];
         try {
-          investigation.tick(scope, invNowMs, mission?.id);
-          const explicitCov = investigation.coverageSummary(scope, mission?.id);
           invTasks = taskStore.list(scope, taskMissionId);
-          const coverage = mergedCoverageSummary(explicitCov, invTasks);
-          invState = assembleInvestigation({
-            observations: knowledge
-              .observationsForSession(proofSessionID, scope, 30)
-              .filter((o: any) => afterCutoff(o?.timestamp)),
-            tasks: invTasks,
-            hypotheses: investigation.hypotheses(scope, mission?.id),
-            findings: allMissionFindings,
-            coverage,
-            nowMs: invNowMs,
-          });
-          invSummary = {
-            untested: invState.coverage.untested,
-            staleHypotheses: invState.hypotheses.filter((h: any) => h.state === "stale").length,
-            coveragePct: addressedPct(invState.coverage),
-          };
         } catch {
-          /* The arbiter reads; a read failure is not a reason to stop the turn. */
+          invTasks = [];
         }
         let entitySummary:
           | { type: string; count: number; sample: string[] }[]
           | undefined;
+        let missionEntityCount: number | undefined;
         try {
           const allowedObsIds = new Set<string>();
           for (const f of allMissionFindings) {
@@ -1210,6 +1194,9 @@ export default {
                   return afterCutoff(ent?.updated);
                 })
             : [];
+          if (mission || !otherMissionActive) {
+            missionEntityCount = rawEntities.length;
+          }
           if (rawEntities.length) {
             const grouped = new Map<string, { count: number; sample: string[] }>();
             for (const ent of rawEntities) {
@@ -1228,6 +1215,33 @@ export default {
           }
         } catch {
           /* Cross-session summaries are advisory; do not block context build. */
+        }
+        try {
+          investigation.tick(scope, invNowMs, mission?.id);
+          const explicitCov = investigation.coverageSummary(scope, mission?.id);
+          const coverage = mergedCoverageSummary(explicitCov, invTasks);
+          const missionOpenStage = mission?.nodes.find(
+            (n: any) => n.state === "RUNNING",
+          )?.id;
+          invState = assembleInvestigation({
+            observations: knowledge
+              .observationsForSession(proofSessionID, scope, 30)
+              .filter((o: any) => afterCutoff(o?.timestamp)),
+            tasks: invTasks,
+            hypotheses: investigation.hypotheses(scope, mission?.id),
+            findings: allMissionFindings,
+            coverage,
+            nowMs: invNowMs,
+            entityCount: missionEntityCount,
+            missionOpenStage,
+          });
+          invSummary = {
+            untested: invState.coverage.untested,
+            staleHypotheses: invState.hypotheses.filter((h: any) => h.state === "stale").length,
+            coveragePct: addressedPct(invState.coverage),
+          };
+        } catch {
+          /* The arbiter reads; a read failure is not a reason to stop the turn. */
         }
         const state = capsule(taskStore, knowledge, scope, proofSessionID, {
           investigation: invSummary,
@@ -1373,6 +1387,18 @@ export default {
           requestText(event) || requestBySession.get(event.sessionID) || "",
           await hostTools(),
         );
+        if (invState) {
+          const mcpLine = /^Active MCP servers \(\d+\):\s*([^.\n]+)/m.exec(
+            capabilities,
+          )?.[1];
+          if (mcpLine) {
+            const servers = mcpLine
+              .split(",")
+              .map((part) => part.replace(/\(\d+\)\s*$/, "").trim())
+              .filter(Boolean);
+            if (servers.length) invState.availableMcpServers = servers;
+          }
+        }
         const capabilityMarker = "Harness capabilities.";
         const existingCapability = event.system.findIndex(
           (block: any) => typeof block?.text === "string" &&
@@ -2810,6 +2836,29 @@ export default {
             throw new Error("the lease is required to close a stage");
           if (!input.results?.length)
             throw new Error("closing a stage needs what it produced");
+          if (
+            (input.node === "analysis" || input.node === "validation") &&
+            input.results.every((r: any) => r.status === "completed")
+          ) {
+            const missionTasks = taskStore.list(scope, id);
+            if (missionTasks.length > 0) {
+              const cov = taskCoverageSummary(missionTasks);
+              const pct = addressedPct(cov) ?? 0;
+              if (pct < CONCLUSION_THRESHOLD) {
+                const remaining = cov.surfaces
+                  .filter(
+                    (s: any) =>
+                      s.state === "untested" || s.state === "in-progress",
+                  )
+                  .slice(0, 6)
+                  .map((s: any) => `${s.id}: ${String(s.label).slice(0, 60)}`)
+                  .join("; ");
+                throw new Error(
+                  `Cannot finish stage "${input.node}": task tree coverage is ${pct}% (${cov.tested + cov.blocked}/${cov.total}, minimum ${CONCLUSION_THRESHOLD}%). Close tested leaves with cyber_tasks action="complete" (citing successful observation ids) or mark out-of-scope/untestable axes with action="block" (with reason). Remaining: ${remaining}`,
+                );
+              }
+            }
+          }
           const finished = platform.finish(
             scope,
             id,
@@ -3198,12 +3247,20 @@ export default {
               verificationWarnings.push(
                 "No negative-control check declared: verify requires a negative-control check.",
               );
+            const missionTasks = taskStore.list(scope, input.missionId);
+            const taskSyncReminder =
+              missionTasks.length > 0 &&
+              missionTasks.every((t: any) => t.status === "pending")
+                ? `All ${missionTasks.length} mission tasks are still pending — update cyber_tasks (start/complete/block with observation ids) so couverture.md/.ctd and stage gates stay in sync.`
+                : undefined;
             return {
-              content: JSON.stringify(
-                verificationWarnings.length
-                  ? { ...created, verificationWarnings }
-                  : created,
-              ),
+              content: JSON.stringify({
+                ...created,
+                ...(verificationWarnings.length ? { verificationWarnings } : {}),
+                ...(taskSyncReminder
+                  ? { _taskSyncReminder: taskSyncReminder }
+                  : {}),
+              }),
             };
           }
           if (input.action === "search")
