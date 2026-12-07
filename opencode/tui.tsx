@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { For, Show, createEffect, createSignal, untracked } from "solid-js";
+import { For, Show, createEffect, createSignal } from "solid-js";
 import { spawn } from "node:child_process";
 import { HarnessTasks } from "./rpc.mjs";
 import {
@@ -18,18 +18,15 @@ export default Plugin.define({
   setup(context) {
     const [snapshot, setSnapshot] = createSignal<TaskTreeSnapshot | null>(null);
     const [error, setError] = createSignal<string | null>(null);
-    const [activeSessionId, setActiveSessionId] = createSignal<string | null>(
-      null,
-    );
+    let activeSessionId: string | null = null;
     let inFlight: Promise<void> | undefined;
     let inFlightKey: string | undefined;
-    let lastObservedKey = currentTarget().key;
     let requestSeq = 0;
     let inMenu = false;
     let disposed = false;
 
     const currentTarget = () => {
-      const sessionId = activeSessionId();
+      const sessionId = activeSessionId;
       const dataSession =
         sessionId && typeof context.data?.session?.get === "function"
           ? context.data.session.get(sessionId)
@@ -51,6 +48,8 @@ export default Plugin.define({
         key: `${sessionId ?? ""}|${directory ?? ""}`,
       };
     };
+
+    let lastObservedKey = currentTarget().key;
 
     const withTimeout = <T,>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
       new Promise<T>((resolve, reject) => {
@@ -214,8 +213,8 @@ export default Plugin.define({
         typeof sessionID === "string" && sessionID.trim()
           ? sessionID.trim()
           : null;
-      if (next !== untracked(activeSessionId)) {
-        setActiveSessionId(next);
+      if (next !== activeSessionId) {
+        activeSessionId = next;
         setSnapshot(null);
         setError(null);
       }

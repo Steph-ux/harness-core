@@ -673,6 +673,101 @@ module.exports = async ({ assert, jiti }) => {
       assert.match(tuiSource, /props\?\.sessionID/, "TUI slots pass active sessionID");
       assert.match(tuiSource, /location:\s*\{\s*directory\s*\}/, "TUI RPC forwards session directory location");
       assert.match(tuiSource, /sessionId:\s*target\.sessionId/, "TUI RPC sends sessionId parameter");
+      assert.doesNotMatch(tuiSource, /\buntracked\b/, "TUI avoids solid-js untracked missing in OpenTUI runtime");
+
+      // Execute transpiled opencode/tui.tsx against a strict OpenTUI runtime mock
+      // to catch missing solid-js exports or TDZ bugs during setup/session switch.
+      const ts = require("typescript");
+      const compiledTui = ts.transpileModule(tuiSource, {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2022,
+          jsx: ts.JsxEmit.React,
+          jsxFactory: "__h",
+        },
+      }).outputText;
+      const tuiModule = { exports: {} };
+      const tuiRequire = (spec) => {
+        if (spec === "solid-js") {
+          return new Proxy(
+            {
+              For: (p) => p,
+              Show: (p) => p,
+              createEffect: (fn) => fn(),
+              createSignal: (init) => {
+                let v = init;
+                return [() => v, (next) => { v = typeof next === "function" ? next(v) : next; }];
+              },
+            },
+            {
+              get(target, prop) {
+                if (!(prop in target)) {
+                  throw new Error(`Export named '${String(prop)}' not found in module 'opentui:runtime-module:solid-js'`);
+                }
+                return target[prop];
+              },
+            },
+          );
+        }
+        if (spec === "@opencode/plugin/tui") return { Plugin: { define: (p) => p } };
+        if (spec === "./rpc.mjs") return { HarnessTasks: { id: "harness-tasks" } };
+        if (spec === "./task-rpc-contract.ts") return jiti(path.join(CORE, "opencode", "task-rpc-contract.ts"));
+        return require(spec);
+      };
+      const __h = (tag, props, ...children) =>
+        typeof tag === "function"
+          ? tag({ ...(props ?? {}), children })
+          : { tag, props, children };
+      new Function("exports", "require", "module", "__h", compiledTui)(
+        tuiModule.exports,
+        tuiRequire,
+        tuiModule,
+        __h,
+      );
+      const tuiPlugin = tuiModule.exports.default;
+      const seenRpcCalls = [];
+      const registeredSlots = [];
+      const disposeTui = tuiPlugin.setup({
+        theme: { text: { base: "#ffffff" } },
+        renderer: { width: 100 },
+        location: { directory: workspace },
+        data: {
+          session: {
+            get: (sid) => ({ location: { directory: path.join(workspace, sid) } }),
+          },
+          location: { default: () => ({ directory: workspace }) },
+        },
+        client: {
+          rpc: () => ({
+            snapshot: async (params, opts) => {
+              seenRpcCalls.push({ params, opts });
+              return { missionTitle: "Test", total: 0, completed: 0, blocked: 0, inProgress: 0, pending: 0, pct: 0, truncated: 0, nodes: [] };
+            },
+            export: async () => ({ mdPath: null, ctdPath: null }),
+          }),
+        },
+        ui: {
+          slot: (slotDef) => {
+            registeredSlots.push(slotDef);
+            return () => {};
+          },
+          toast: { show: () => {} },
+          dialog: { select: async () => undefined },
+        },
+        keymap: { layer: () => {} },
+      });
+      assert.equal(registeredSlots.length, 2, "TUI registers sidebar and compact footer slots");
+      registeredSlots[0].render({ sessionID: "ses-tui-1" });
+      registeredSlots[1].render({ sessionID: "ses-tui-2" });
+      assert.ok(
+        seenRpcCalls.some((c) => c.params?.sessionId === "ses-tui-1"),
+        "TUI sidebar render switches active session without TDZ error",
+      );
+      assert.ok(
+        seenRpcCalls.some((c) => c.params?.sessionId === "ses-tui-2"),
+        "TUI compact render switches active session cleanly",
+      );
+      disposeTui();
 
       const pluginSource = fs.readFileSync(path.join(CORE, "opencode", "plugin.ts"), "utf8");
       assert.match(pluginSource, /knowledge\.sessionScope\(sid\)/, "plugin RPC scope lookup falls back to KnowledgeStore.sessionScope");
