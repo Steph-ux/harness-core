@@ -52,6 +52,14 @@ export function searchTokens(query: string): string[] {
   ].slice(0, 20);
 }
 
+const ENGAGEMENT_LAYOUT_DIRS = [
+  "recon",
+  "pocs",
+  path.join("preuves", "captures"),
+  path.join("preuves", "dumps"),
+  path.join("preuves", "extraits"),
+] as const;
+
 /** Sidecar normalized ledger and indexed projections; legacy evidence stays authoritative. */
 export class PlatformStore {
   private db: DatabaseSync;
@@ -251,6 +259,18 @@ export class PlatformStore {
       throw new Error("The engagement root must be an existing directory");
     return fs.realpathSync(file);
   }
+  private ensureEngagementLayout(engagementRoot: string): void {
+    for (const rel of ENGAGEMENT_LAYOUT_DIRS) {
+      const dir = path.join(engagementRoot, rel);
+      assertPlainPath(dir);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        assertPlainPath(dir);
+      }
+      if (!fs.statSync(dir).isDirectory())
+        throw new Error(`Engagement folder ${rel} is not a directory`);
+    }
+  }
   createMission(
     scope: string,
     title: string,
@@ -317,6 +337,7 @@ export class PlatformStore {
       throw new Error(
         "Graph bypasses mandatory scope/validation/evidence gates",
       );
+    if (engagementRoot) this.ensureEngagementLayout(engagementRoot);
     const id = `mission-${newId().slice(0, 18)}`;
     this.tx(() => {
       this.db

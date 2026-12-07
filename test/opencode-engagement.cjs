@@ -840,6 +840,52 @@ module.exports = async ({ assert, jiti }) => {
     "reopening the mission for a deep pass preserves prior verified findings",
   );
 
+  // Creating a mission with an engagement root initializes the canonical folder layout
+  // and refuses any symlinked subfolder inside it.
+  const layoutRoot = path.join(workspace, "engagement-layout-ok");
+  fs.mkdirSync(layoutRoot, { recursive: true });
+  const layoutMission = JSON.parse(
+    (
+      await mission({
+        action: "create",
+        title: "Canonical Layout Mission",
+        boundaries: "10.0.0.50 only",
+        root: layoutRoot,
+      })
+    ).content,
+  );
+  for (const rel of [
+    "recon",
+    "pocs",
+    path.join("preuves", "captures"),
+    path.join("preuves", "dumps"),
+    path.join("preuves", "extraits"),
+  ]) {
+    const dir = path.join(layoutRoot, rel);
+    assert.equal(
+      fs.existsSync(dir) && fs.lstatSync(dir).isDirectory(),
+      true,
+      `create with root pre-creates canonical folder ${rel}`,
+    );
+  }
+  const badLayoutRoot = path.join(workspace, "engagement-layout-symlink");
+  const symOutside = path.join(workspace, "outside-pocs-target");
+  fs.mkdirSync(badLayoutRoot, { recursive: true });
+  fs.mkdirSync(symOutside, { recursive: true });
+  fs.symlinkSync(symOutside, path.join(badLayoutRoot, "pocs"));
+  await assert.rejects(
+    () =>
+      mission({
+        action: "create",
+        title: "Symlinked Subfolder Mission",
+        boundaries: "10.0.0.51 only",
+        root: badLayoutRoot,
+      }),
+    /Linked or special|not allowed/i,
+    "create with root refuses a symlinked canonical folder inside engagement root",
+  );
+  assert.ok(layoutMission.id, "layout mission was created cleanly");
+
   knowledge.close();
   platform.close();
   await unloadPlugins();

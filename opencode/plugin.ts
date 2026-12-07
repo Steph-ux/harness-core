@@ -2538,7 +2538,7 @@ export default {
             root: {
               type: "string",
               description:
-                "The engagement directory that owns this mission's artifacts and captures, for create. An absolute path to an existing directory; evidence outside it is refused.",
+                "The engagement directory that owns this mission's artifacts and captures, for create. Initializes the canonical folders (recon/, pocs/, preuves/{captures,dumps,extraits}/); do not create duplicate ad-hoc folders (evidence/, findings/, deliverables/) or root report drafts outside rapport-vN/. Evidence outside root is refused.",
             },
             reason: {
               type: "string",
