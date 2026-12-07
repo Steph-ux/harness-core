@@ -522,6 +522,14 @@ export interface InvestigationState {
   observationCount: number;
   /** Tools used in the observation window, for proactive directives. */
   toolsUsed?: readonly string[];
+  /** Chronological executed tool names (oldest first) for recent-window phase detection. */
+  recentTools?: readonly string[];
+  /** Open child-task labels to match counter-logic vectors without altering surface counts. */
+  subtaskLabels?: readonly string[];
+  /** Deduplicated count of confirmed hypotheses and platform findings. */
+  confirmedFindingsCount?: number;
+  /** Titles of platform findings so DEEPEN/escalation/post-exploit trigger even without hypotheses. */
+  confirmedFindingTitles?: readonly string[];
   /** Consecutive failed exploit-class tool calls (for 3-failure backtrack). */
   consecutiveExploitFailures?: number;
 }
@@ -689,27 +697,35 @@ export function directives(state: InvestigationState): Directive[] {
   }
 
   // Deepening discipline — a confirmed finding is a lead, not a conclusion.
-  // If the model confirmed a hypothesis but has no active follow-up, push it
-  // to explore the adjacent attack surface that the finding opens.
+  // If findings exist without an active follow-up hypothesis, push the model
+  // to explore adjacent attack surfaces regardless of remaining untested count.
   const confirmedH = state.hypotheses.filter((h) => h.state === "confirmed");
-  if (confirmedH.length > 0 && activeH.length === 0 && cov.untested > 0) {
-    const latest = confirmedH[confirmedH.length - 1];
-    const entry = escalationFor(latest.text);
+  const findingTitles = state.confirmedFindingTitles ?? [];
+  const totalConfirmed =
+    state.confirmedFindingsCount ?? confirmedH.length + findingTitles.length;
+  if (totalConfirmed > 0 && activeH.length === 0) {
+    const latestText =
+      findingTitles.length > 0 && confirmedH.length === 0
+        ? findingTitles[findingTitles.length - 1]
+        : (confirmedH[confirmedH.length - 1]?.text ??
+          findingTitles[findingTitles.length - 1] ??
+          "");
+    const entry = escalationFor(latestText);
     const specific = entry
       ? ` Escalation paths: ${entry.paths.slice(0, 3).join("; ")}. Load: ${entry.skills.slice(0, 2).join(", ")}.`
       : "";
     result.push({
       priority: "recommended",
-      text: `DEEPEN: ${confirmedH.length} confirmed finding(s) but no active hypothesis.${specific} A confirmed vulnerability opens adjacent surfaces: escalation, lateral (same flaw on other endpoints), and chaining (combine with another finding). Formulate a deepening hypothesis.`,
+      text: `DEEPEN: ${totalConfirmed} confirmed finding(s) but no active hypothesis.${specific} A confirmed vulnerability opens adjacent surfaces: escalation, lateral (same flaw on other endpoints), and chaining (combine with another finding). Formulate a deepening hypothesis.`,
     });
   }
 
   // Cross-referencing: when multiple findings are confirmed, the model should
   // look for chains, not just collect isolated bugs.
-  if (confirmedH.length >= 2 && activeH.length === 0) {
+  if (totalConfirmed >= 2 && activeH.length === 0) {
     result.push({
       priority: "recommended",
-      text: `CROSS-REFERENCE: ${confirmedH.length} confirmed findings. Look for attack chains: can finding A enable or amplify finding B? Document any chain as a new hypothesis.`,
+      text: `CROSS-REFERENCE: ${totalConfirmed} confirmed findings. Look for attack chains: can finding A enable or amplify finding B? Document any chain as a new hypothesis.`,
     });
   }
 
@@ -781,23 +797,28 @@ export function directives(state: InvestigationState): Directive[] {
   }
 
   // Phase-aware directive with counter-logic vectors.
-  // Uses tool usage, surface state, and confirmed findings to detect the
-  // current offensive phase and emit transition or deepening directives.
-  const pd = phaseDirective(
-    {
-      toolsUsed: state.toolsUsed ?? [],
-      observationCount: state.observationCount,
-      surfacesTotal: cov.total,
-      surfacesTested: cov.tested,
-      surfacesUntested: cov.untested,
-      surfacesInProgress: cov.inProgress,
-      confirmedFindings: confirmedH.length,
-      consecutiveExploitFailures: state.consecutiveExploitFailures ?? 0,
-    },
-    cov.surfaces
-      .filter((s) => s.state === "untested" || s.state === "in-progress")
-      .map((s) => s.label),
-  );
+  // Uses tool usage, surface state, open subtasks, and confirmed findings to
+  // detect the current offensive phase and emit transition or deepening directives.
+  const openSurfaceLabels = [
+    ...new Set([
+      ...cov.surfaces
+        .filter((s) => s.state === "untested" || s.state === "in-progress")
+        .map((s) => s.label),
+      ...(state.subtaskLabels ?? []),
+    ]),
+  ];
+  const phaseInput: PhaseInput = {
+    toolsUsed: state.toolsUsed ?? [],
+    ...(state.recentTools ? { recentTools: state.recentTools } : {}),
+    observationCount: state.observationCount,
+    surfacesTotal: cov.total,
+    surfacesTested: cov.tested,
+    surfacesUntested: cov.untested,
+    surfacesInProgress: cov.inProgress,
+    confirmedFindings: totalConfirmed,
+    consecutiveExploitFailures: state.consecutiveExploitFailures ?? 0,
+  };
+  const pd = phaseDirective(phaseInput, openSurfaceLabels);
   if (pd) {
     result.push({ priority: pd.priority, text: pd.text });
   }
@@ -806,19 +827,9 @@ export function directives(state: InvestigationState): Directive[] {
   // Fires every turn, unconditionally.  It is a cognitive protocol that
   // forces the model to invert assumptions, adopt adversarial personas,
   // trace blast radius, and prescribe hardening on every action.
-  const phaseInput: PhaseInput = {
-    toolsUsed: state.toolsUsed ?? [],
-    observationCount: state.observationCount,
-    surfacesTotal: cov.total,
-    surfacesTested: cov.tested,
-    surfacesUntested: cov.untested,
-    surfacesInProgress: cov.inProgress,
-    confirmedFindings: confirmedH.length,
-    consecutiveExploitFailures: state.consecutiveExploitFailures ?? 0,
-  };
   const gauntlet = counterLogicGauntlet({
     currentPhase: detectPhase(phaseInput),
-    hasConfirmedFindings: confirmedH.length > 0,
+    hasConfirmedFindings: totalConfirmed > 0,
     hasActiveHypothesis: activeH.length > 0,
     surfacesTested: cov.tested,
     surfacesTotal: cov.total,
@@ -881,7 +892,7 @@ export function investigationBlock(ds: readonly Directive[]): string {
 // ---------------------------------------------------------------------------
 
 /** When a hypothesis is confirmed, the finding type hints at what to try next. */
-interface EscalationEntry {
+export interface EscalationEntry {
   paths: string[];
   skills: string[];
 }
@@ -959,26 +970,166 @@ const ESCALATION_PATHS: Record<string, EscalationEntry> = {
     ],
     skills: ["harness-deserialization", "harness-web-deep"],
   },
+  ssti: {
+    paths: [
+      "template sandbox escape to OS command execution",
+      "environment/config secret disclosure (app.config, process.env)",
+      "lateral: test sibling rendered templates and error pages",
+    ],
+    skills: ["harness-web-deep", "harness-source-deep"],
+  },
+  xxe: {
+    paths: [
+      "local file retrieval via external entity or error-based DTD",
+      "OOB data exfiltration via parameter entity over HTTP/DNS",
+      "internal SSRF port and metadata probing",
+    ],
+    skills: ["harness-web-deep"],
+  },
+  upload: {
+    paths: [
+      "code execution via extension/polyglot/content-type bypass",
+      "stored script execution via SVG or HTML upload",
+      "arbitrary file overwrite via filename path traversal",
+    ],
+    skills: ["harness-file-upload", "harness-web-deep"],
+  },
+  jwt_oauth: {
+    paths: [
+      "cross-account token forgery (alg none, kid injection, weak HMAC)",
+      "OAuth code/token theft via redirect_uri or PKCE downgrade",
+      "SAML XML signature wrapping or assertion replay",
+    ],
+    skills: ["harness-jwt", "harness-oauth2", "harness-credential-spray"],
+  },
+  open_redirect: {
+    paths: [
+      "chain with OAuth redirect_uri to steal authorization codes/tokens",
+      "bypass SSRF URL allowlists on webhooks/import fetchers",
+      "test parser differentials (@, backslash, Unicode normalization)",
+    ],
+    skills: ["harness-oauth2", "harness-web-deep"],
+  },
+  cors: {
+    paths: [
+      "credentialed cross-origin data theft with Access-Control-Allow-Credentials",
+      "null-origin sandboxed iframe exploit chain",
+      "origin regex/prefix bypass via attacker subdomain",
+    ],
+    skills: ["harness-headers", "harness-xss"],
+  },
+  smuggling_cache: {
+    paths: [
+      "hijack subsequent users' cookies or Authorization headers via desync",
+      "poison shared JS/HTML cache entries with unkeyed headers",
+      "bypass front-end reverse-proxy ACLs to reach internal routes",
+    ],
+    skills: ["harness-cache-poison", "harness-web-deep"],
+  },
+  prototype_pollution: {
+    paths: [
+      "escalate to DOM XSS via script/iframe gadget properties",
+      "trigger Node.js RCE via child_process/template compiler gadgets",
+      "bypass server role/isAdmin authorization checks via Object.prototype",
+    ],
+    skills: ["harness-web-deep", "harness-source-deep"],
+  },
+  business_logic: {
+    paths: [
+      "test concurrency/TOCTOU double-spend via single-packet HTTP/2 bursts",
+      "tamper prices, negative quantities, coupons, or currency precision",
+      "skip multi-step workflow verification endpoints out of order",
+    ],
+    skills: ["harness-business-logic", "counter-logic"],
+  },
+  graphql: {
+    paths: [
+      "test unauthorized mutations and resolver-level IDOR",
+      "bypass rate limits with query batching/aliases",
+      "probe resolver arguments for injection (SQLi/NoSQLi/SSRF)",
+    ],
+    skills: ["harness-graphql", "harness-idor"],
+  },
+  secrets: {
+    paths: [
+      "validate leaked key scope and enumerate accessible cloud/SCM resources",
+      "pivot from exposed .env/private keys to internal databases or CI",
+      "inspect commit history and sibling JS chunks for additional credentials",
+    ],
+    skills: ["harness-secret-scan", "harness-cloud-enum", "harness-iam"],
+  },
+  ad: {
+    paths: [
+      "escalate to Domain Admin via ADCS (ESC1-ESC16) or ACL/RBCD paths",
+      "relay coerced NTLM authentication to LDAPS/ADCS/SMB without signing",
+      "pivot via dumped Kerberos/NTLM material across domain hosts",
+    ],
+    skills: ["harness-ad-enum", "harness-network-pivot"],
+  },
+  cloud: {
+    paths: [
+      "escalate IAM privileges (PassRole, AssumeRole, Lambda/EC2 policy abuse)",
+      "pivot cross-account via permissive trust policies",
+      "exfiltrate secrets manager, SSM parameters, or storage buckets",
+    ],
+    skills: ["harness-cloud-enum", "harness-iam"],
+  },
+  container: {
+    paths: [
+      "break out to node/host via mounted docker.sock, procfs, or capabilities",
+      "escalate Kubernetes cluster privileges via RBAC/ServiceAccount tokens",
+      "extract cluster secrets from etcd, Kubelet API, or ConfigMaps",
+    ],
+    skills: ["harness-container", "harness-cloud-enum"],
+  },
+  llm: {
+    paths: [
+      "escalate to unauthorized MCP/function tool invocation via indirect injection",
+      "extract cross-tenant RAG documents or system secrets",
+      "chain generated markdown/HTML output to client-side script execution",
+    ],
+    skills: ["harness-llm-security", "harness-api-testing"],
+  },
 };
 
+const ESCALATION_RULES: { pattern: RegExp; entry: EscalationEntry }[] = [
+  { pattern: /\b(?:sqli|sql injection|nosql injection|union select|second[- ]order sql)\b/i, entry: ESCALATION_PATHS.sqli },
+  { pattern: /\b(?:ssti|template injection|jinja2?|twig|freemarker|velocity|erb)\b/i, entry: ESCALATION_PATHS.ssti },
+  { pattern: /\b(?:xxe|xml external entity)\b/i, entry: ESCALATION_PATHS.xxe },
+  { pattern: /\b(?:deseriali[sz]ation|gadget chain|ysoserial|phpggc|viewstate)\b/i, entry: ESCALATION_PATHS.deserialization },
+  { pattern: /\b(?:file upload|unrestricted upload|polyglot|webshell|web shell)\b/i, entry: ESCALATION_PATHS.upload },
+  { pattern: /\b(?:lfi|rfi|local file includ|path traversal|directory traversal)\b/i, entry: ESCALATION_PATHS.lfi },
+  { pattern: /\b(?:xss|cross[- ]site scripting|dom clobbering|mutation xss)\b/i, entry: ESCALATION_PATHS.xss },
+  { pattern: /\bopen redirect\b/i, entry: ESCALATION_PATHS.open_redirect },
+  { pattern: /\b(?:ssrf|server[- ]side request forgery)\b/i, entry: ESCALATION_PATHS.ssrf },
+  { pattern: /\b(?:request smuggling|http desync|cache poisoning|cache deception)\b/i, entry: ESCALATION_PATHS.smuggling_cache },
+  { pattern: /\bprototype pollution\b/i, entry: ESCALATION_PATHS.prototype_pollution },
+  { pattern: /\b(?:race condition|toctou|double spend|business logic|state machine|coupon|negative (?:price|amount|quantity)|idempotency)\b/i, entry: ESCALATION_PATHS.business_logic },
+  { pattern: /\bgraphql\b/i, entry: ESCALATION_PATHS.graphql },
+  { pattern: /\b(?:jwt|oauth2?|oidc|saml|passkey|webauthn|mfa|2fa|otp|session fixation|account takeover)\b/i, entry: ESCALATION_PATHS.jwt_oauth },
+  { pattern: /\b(?:idor|broken access control|access control|authorization bypass|privilege escalation)\b/i, entry: ESCALATION_PATHS.idor },
+  { pattern: /\b(?:auth|authentication|login bypass|password reset)\b/i, entry: ESCALATION_PATHS.auth },
+  { pattern: /\b(?:rce|remote code execution|command injection|os command)\b/i, entry: ESCALATION_PATHS.rce },
+  { pattern: /\bcors\b/i, entry: ESCALATION_PATHS.cors },
+  { pattern: /\b(?:secret|api key|hardcoded credential|token leak|\.env|private key)\b/i, entry: ESCALATION_PATHS.secrets },
+  { pattern: /\b(?:active directory|kerberoast|asreproast|adcs|esc\d+|rbcd|shadow credentials|dcsync|ntlm relay|bloodhound|gpo|acl abuse)\b/i, entry: ESCALATION_PATHS.ad },
+  { pattern: /\b(?:imds|metadata|iam|s3|bucket|passrole|assumerole|lambda|ec2|azure|gcp)\b/i, entry: ESCALATION_PATHS.cloud },
+  { pattern: /\b(?:docker|kubernetes|k8s|kubelet|container escape|privileged pod|etcd|rbac)\b/i, entry: ESCALATION_PATHS.container },
+  { pattern: /\b(?:prompt injection|jailbreak|rag|llm|tool poisoning|system prompt)\b/i, entry: ESCALATION_PATHS.llm },
+];
+
 /**
- * Match a confirmed hypothesis text to known escalation paths.
+ * Match a confirmed hypothesis or finding title to known escalation paths.
  *
- * The match is by keyword in the hypothesis text, not by a formal category.
- * A miss means no specific guidance — the generic deepen directive still fires.
+ * Uses word-boundary regex matching so substrings like "source" or "author"
+ * never false-trigger unrelated categories like RCE or Auth.
  */
-function escalationFor(hypothesisText: string): EscalationEntry | null {
-  const lower = hypothesisText.toLowerCase();
-  for (const [key, entry] of Object.entries(ESCALATION_PATHS)) {
-    if (lower.includes(key)) return entry;
+export function escalationFor(hypothesisText: string): EscalationEntry | null {
+  const text = String(hypothesisText ?? "").trim();
+  if (!text) return null;
+  for (const rule of ESCALATION_RULES) {
+    if (rule.pattern.test(text)) return rule.entry;
   }
-  if (lower.includes("injection") && lower.includes("sql")) return ESCALATION_PATHS.sqli;
-  if (lower.includes("redirect") || lower.includes("ssrf")) return ESCALATION_PATHS.ssrf;
-  if (lower.includes("file") && lower.includes("include")) return ESCALATION_PATHS.lfi;
-  if (lower.includes("remote code") || lower.includes("command injection")) return ESCALATION_PATHS.rce;
-  if (lower.includes("deseriali")) return ESCALATION_PATHS.deserialization;
-  if (lower.includes("access control") || lower.includes("authorization")) return ESCALATION_PATHS.idor;
-  if (lower.includes("authentication") || lower.includes("login") || lower.includes("bypass")) return ESCALATION_PATHS.auth;
   return null;
 }
 
@@ -1544,15 +1695,131 @@ export function mergedCoverageSummary(
   return CoverageMap.fromEntries(merged).summary();
 }
 
-function executedToolName(obs: { tool: string; input?: unknown }): string {
+const PASSIVE_POC_TOOLS = new Set([
+  "echo", "printf", "cat", "head", "tail", "less", "more", "ls", "dir",
+  "find", "stat", "file", "wc", "grep", "rg", "awk", "sed", "pwd",
+  "which", "test", "true", "false", "touch", "chmod", "chown", "mkdir",
+  "rm", "cp", "mv", "ln", "tee",
+]);
+
+const POC_ARG_RE =
+  /(?:^|[\\/])pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)$/i;
+
+function unwrapCommandTokens(rawTokens: readonly string[]): string[] {
+  const tokens = rawTokens
+    .map((t) => String(t ?? "").trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+  let i = 0;
+  while (i < tokens.length) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+      i += 1;
+      continue;
+    }
+    const base = path.posix.basename(tokens[i].replace(/\\/g, "/")).toLowerCase();
+    if (base === "env") {
+      i += 1;
+      while (i < tokens.length) {
+        if (tokens[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (/^-[uCS]$/.test(tokens[i])) {
+          i += 2;
+          continue;
+        }
+        if (tokens[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (base === "sudo") {
+      i += 1;
+      while (i < tokens.length) {
+        if (tokens[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (/^-[ugCDhprtT]$/.test(tokens[i])) {
+          i += 2;
+          continue;
+        }
+        if (tokens[i].startsWith("-")) {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (base === "timeout") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-(?:k|s|--kill-after|--signal)$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      if (i < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[i])) {
+        i += 1;
+      }
+      continue;
+    }
+    if (base === "nice") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-(?:n|--adjustment)$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "proxychains" || base === "proxychains4") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (tokens[i] === "-f") i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "stdbuf") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-[ioe]$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "nohup" || base === "time") {
+      i += 1;
+      continue;
+    }
+    break;
+  }
+  return tokens.slice(i);
+}
+
+function commandTokensFromObservation(obs: {
+  tool: string;
+  input?: unknown;
+  output?: string;
+}): string[] {
   const input =
     obs.input && typeof obs.input === "object"
       ? (obs.input as Record<string, unknown>)
       : undefined;
-  if (obs.tool === "cyber_process" && input?.action === "run" && Array.isArray(input.argv)) {
-    const bin = input.argv[0];
-    if (typeof bin === "string" && bin.trim()) {
-      return path.posix.basename(bin.trim().replace(/\\/g, "/")) || obs.tool;
+  if (obs.tool === "cyber_process") {
+    if (input?.action === "run" && Array.isArray(input.argv)) {
+      return input.argv.map((part) => String(part ?? ""));
+    }
+    if (typeof obs.output === "string" && obs.output.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(obs.output) as Record<string, unknown>;
+        if (typeof parsed.command === "string" && parsed.command.trim()) {
+          return parsed.command.trim().split(/\s+/);
+        }
+      } catch {
+        /* Ignore non-JSON cyber_process output. */
+      }
     }
   }
   if ((obs.tool === "shell" || obs.tool === "bash") && input) {
@@ -1562,15 +1829,52 @@ function executedToolName(obs: { tool: string; input?: unknown }): string {
         : typeof input.cmd === "string"
           ? input.cmd
           : "";
-    if (raw.trim()) {
-      for (const token of raw.trim().split(/\s+/)) {
-        const clean = token.replace(/^["']|["']$/g, "");
-        if (!clean || /^[A-Za-z_][A-Za-z0-9_]*=/.test(clean)) continue;
-        return path.posix.basename(clean.replace(/\\/g, "/")) || obs.tool;
-      }
+    if (raw.trim()) return raw.trim().split(/\s+/);
+  }
+  return [];
+}
+
+function isNonTerminalProcessObs(obs: {
+  tool: string;
+  input?: unknown;
+  output?: string;
+}): boolean {
+  if (obs.tool !== "cyber_process") return false;
+  const input =
+    obs.input && typeof obs.input === "object"
+      ? (obs.input as Record<string, unknown>)
+      : undefined;
+  const action = typeof input?.action === "string" ? input.action : "";
+  if (action === "status" || action === "list" || action === "stop") return true;
+  if (typeof obs.output === "string" && obs.output.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(obs.output) as Record<string, unknown>;
+      if (parsed.status === "running" || parsed.status === "queued") return true;
+    } catch {
+      /* Ignore non-JSON cyber_process output. */
     }
   }
-  return obs.tool;
+  return false;
+}
+
+function executedToolName(obs: {
+  tool: string;
+  input?: unknown;
+  output?: string;
+}): string {
+  const rawTokens = commandTokensFromObservation(obs);
+  if (!rawTokens.length) return obs.tool;
+  const unwrapped = unwrapCommandTokens(rawTokens);
+  if (!unwrapped.length) return obs.tool;
+  const bin = path.posix.basename(unwrapped[0].replace(/\\/g, "/")) || obs.tool;
+  const lowerBin = bin.toLowerCase();
+  if (
+    !PASSIVE_POC_TOOLS.has(lowerBin) &&
+    unwrapped.some((tok) => POC_ARG_RE.test(tok))
+  ) {
+    return "poc-script";
+  }
+  return bin;
 }
 
 // ---------------------------------------------------------------------------
@@ -1589,9 +1893,22 @@ export function assembleInvestigation(opts: {
     success: boolean;
     timestamp: string;
     input?: unknown;
+    output?: string;
   }[];
-  tasks: readonly { status: string; evidence?: string[]; updatedAt: string }[];
+  tasks: readonly {
+    title?: string;
+    parentId?: string;
+    status: string;
+    evidence?: string[];
+    updatedAt: string;
+  }[];
   hypotheses: readonly Hypothesis[];
+  findings?: readonly {
+    id: string;
+    title: string;
+    severity?: string;
+    status?: string;
+  }[];
   coverage: ReturnType<CoverageMap["summary"]>;
   nowMs: number;
 }): InvestigationState {
@@ -1613,16 +1930,31 @@ export function assembleInvestigation(opts: {
   const completedWithEvidence = opts.tasks.filter(
     (t) => t.status === "completed" && (t.evidence?.length ?? 0) > 0,
   ).length;
+  const subtaskLabels = [
+    ...new Set(
+      opts.tasks
+        .filter(
+          (t) =>
+            Boolean(t.parentId) &&
+            (t.status === "pending" || t.status === "in-progress") &&
+            typeof t.title === "string" &&
+            t.title.trim().length > 0,
+        )
+        .map((t) => String(t.title).trim()),
+    ),
+  ];
   const stagnation = detectStagnation(
     calls,
     openTaskCount,
     completedRecently,
     opts.nowMs,
   );
-  // Count consecutive exploit-tool failures at the tail of observations.
+  // Count consecutive exploit-tool failures at the tail of observations, skipping
+  // non-terminal async cyber_process launches/polls whose outcome is not yet known.
   let consecutiveExploitFailures = 0;
   for (let i = opts.observations.length - 1; i >= 0; i--) {
     const obs = opts.observations[i];
+    if (isNonTerminalProcessObs(obs)) continue;
     const resolved = executedToolName(obs);
     if ((isExploitTool(obs.tool) || isExploitTool(resolved)) && !obs.success) {
       consecutiveExploitFailures++;
@@ -1632,11 +1964,31 @@ export function assembleInvestigation(opts: {
   }
 
   const toolSet = new Set<string>();
+  const recentTools: string[] = [];
   for (const o of opts.observations) {
     toolSet.add(o.tool);
+    if (isNonTerminalProcessObs(o)) continue;
     const resolved = executedToolName(o);
     if (resolved) toolSet.add(resolved);
+    recentTools.push(resolved && resolved !== o.tool ? resolved : o.tool);
   }
+
+  const activeFindings = (opts.findings ?? []).filter(
+    (f) => f.status !== "rejected" && f.status !== "closed-false-positive",
+  );
+  const confirmedHypTexts = new Set(
+    opts.hypotheses
+      .filter((h) => h.state === "confirmed")
+      .map((h) => h.text.trim().toLowerCase()),
+  );
+  const confirmedFindingTitles = activeFindings
+    .map((f) => f.title)
+    .filter((t) => typeof t === "string" && t.trim().length > 0);
+  const extraFindings = confirmedFindingTitles.filter(
+    (t) => !confirmedHypTexts.has(t.trim().toLowerCase()),
+  );
+  const confirmedFindingsCount =
+    confirmedHypTexts.size + extraFindings.length;
 
   return {
     hypotheses: opts.hypotheses,
@@ -1645,6 +1997,10 @@ export function assembleInvestigation(opts: {
     completedWithEvidence,
     observationCount: opts.observations.length,
     toolsUsed: [...toolSet],
+    recentTools,
+    ...(subtaskLabels.length ? { subtaskLabels } : {}),
+    ...(confirmedFindingTitles.length ? { confirmedFindingTitles } : {}),
+    ...(confirmedFindingsCount > 0 ? { confirmedFindingsCount } : {}),
     consecutiveExploitFailures,
   };
 }

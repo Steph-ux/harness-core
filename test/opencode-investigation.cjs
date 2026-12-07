@@ -1217,5 +1217,95 @@ module.exports = async ({ assert, jiti }) => {
     "path-traversal mission ids are rejected",
   );
 
+  // Lot A regressions: async cyber_process launch vs read failure, wrapper unwrapping,
+  // platform findings driving DEEPEN/post-exploit, subtask vectors, and escalation boundaries.
+  const asyncLaunchObs = [1, 2, 3].map((i) => ({
+    tool: "cyber_process",
+    hash: `run-${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    input: { action: "run", argv: ["sqlmap", "-u", `https://example.test/${i}`] },
+    output: JSON.stringify({ id: `p-${i}`, status: "running", command: `sqlmap -u https://example.test/${i}` }),
+  }));
+  const asyncAssembled = assembleInvestigation({
+    observations: asyncLaunchObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(
+    asyncAssembled.consecutiveExploitFailures,
+    0,
+    "concurrent async cyber_process action=run launches do not falsely count as exploit failures",
+  );
+
+  const readFailObs = [1, 2, 3].map((i) => ({
+    tool: "cyber_process",
+    hash: `rf-${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    input: { action: "read", id: `p-${i}` },
+    output: JSON.stringify({
+      id: `p-${i}`,
+      status: "failed",
+      exitCode: 1,
+      command: `proxychains4 -q sqlmap -u https://example.test/${i}`,
+    }),
+  }));
+  const readFailAssembled = assembleInvestigation({
+    observations: readFailObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(
+    readFailAssembled.consecutiveExploitFailures,
+    3,
+    "terminal cyber_process action=read exploit failures unwrap proxychains4 and count toward backtrack",
+  );
+  assert.ok(readFailAssembled.toolsUsed.includes("sqlmap"), "unwrapped binary sqlmap recorded in toolsUsed");
+
+  // Platform findings drive DEEPEN even with cov.untested === 0 and trigger CROSS-REFERENCE / post-exploit
+  const findingOnlyAssembled = assembleInvestigation({
+    observations: [
+      { tool: "httpx", hash: "o1", success: true, timestamp: new Date(nowMs - 3000).toISOString() },
+      { tool: "ssh-mcp_ssh_exec", hash: "o2", success: true, timestamp: new Date(nowMs - 2000).toISOString() },
+    ],
+    tasks: [
+      { title: "Root Web", status: "completed", evidence: ["o1"], updatedAt: new Date(nowMs - 1000).toISOString() },
+      { title: "Test Payment TOCTOU", parentId: "root-1", status: "pending", updatedAt: new Date(nowMs - 1000).toISOString() },
+    ],
+    hypotheses: [],
+    findings: [
+      { id: "f1", title: "Reflected XSS in profile search", severity: "high", status: "draft" },
+      { id: "f2", title: "SSTI in Jinja2 invoice template", severity: "critical", status: "draft" },
+    ],
+    coverage: mkCov({ total: 1, tested: 1, untested: 0 }),
+    nowMs,
+  });
+  const findingDirs = directives(findingOnlyAssembled);
+  assert.ok(
+    findingDirs.some((d) => d.text.includes("DEEPEN:") && d.text.includes("2 confirmed")),
+    "platform findings drive DEEPEN even when hypotheses are empty and untested === 0",
+  );
+  assert.ok(
+    findingDirs.some((d) => d.text.includes("CROSS-REFERENCE:")),
+    "multiple platform findings trigger CROSS-REFERENCE",
+  );
+  assert.ok(
+    findingOnlyAssembled.subtaskLabels.includes("Test Payment TOCTOU"),
+    "open child task titles are collected into subtaskLabels without inflating root coverage",
+  );
+
+  // Word-boundary negative controls on escalationFor()
+  assert.equal(inv.escalationFor("Source code review of utility"), null, "'source' does not false-match 'rce'");
+  assert.equal(inv.escalationFor("E-commerce catalog timeout"), null, "'commerce' does not false-match 'rce'");
+  assert.equal(inv.escalationFor("Author biography spelling"), null, "'author' does not false-match 'auth'");
+  assert.ok(inv.escalationFor("SSTI in Jinja2 template")?.paths.some((p) => /sandbox/i.test(p)), "SSTI gets specific escalation path");
+  assert.ok(inv.escalationFor("ADCS ESC8 NTLM relay")?.skills.includes("harness-ad-enum"), "ADCS gets harness-ad-enum");
+  assert.ok(inv.escalationFor("JWT alg none forge")?.skills.includes("harness-jwt"), "JWT gets harness-jwt");
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

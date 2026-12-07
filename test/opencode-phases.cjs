@@ -9,6 +9,7 @@ module.exports = async function phases({ assert, jiti }) {
   const CORE = path.resolve(__dirname, "..");
   const {
     OFFENSIVE_PHASES,
+    classifyToolPhase,
     detectPhase,
     transitionCheck,
     counterLogicFor,
@@ -494,4 +495,45 @@ module.exports = async function phases({ assert, jiti }) {
   });
   assert.ok(gauntletReport.length > 0, "gauntlet fires even in report phase");
   assert.match(gauntletReport, /PILLAR 1/, "report phase still gets P1");
+
+  // Lot A: modern tool classification + recentTools overriding set-cardinality lock-in
+  for (const exploitTool of [
+    "certipy",
+    "netexec",
+    "nxc",
+    "coercer",
+    "bloodyad",
+    "impacket-ntlmrelayx",
+    "jwt_tool",
+    "frida",
+    "poc-script",
+  ]) {
+    assert.equal(
+      classifyToolPhase(exploitTool),
+      "exploit",
+      `${exploitTool} classifies as exploit phase`,
+    );
+  }
+  assert.equal(classifyToolPhase("ligolo-ng"), "post-exploit", "ligolo-ng classifies as post-exploit");
+  assert.equal(classifyToolPhase("ssh-mcp_ssh_exec"), "post-exploit", "ssh-mcp_ssh_exec classifies as post-exploit");
+  assert.equal(classifyToolPhase("ghidra_decompile_function"), "enumerate", "ghidra MCP classifies as enumerate");
+
+  assert.equal(
+    detectPhase({
+      ...baseInput,
+      toolsUsed: ["nmap", "httpx", "whatweb", "dnsx", "subfinder", "sqlmap"],
+      recentTools: ["nmap", "httpx", "whatweb", "sqlmap", "sqlmap"],
+    }),
+    "exploit",
+    "recentTools window enters exploit despite broad initial recon set",
+  );
+  assert.equal(
+    detectPhase({
+      ...baseInput,
+      toolsUsed: ["nmap", "httpx", "whatweb", "dnsx", "sqlmap"],
+      recentTools: ["nmap", "httpx", "whatweb", "dnsx"],
+    }),
+    "recon",
+    "negative control: recent recon-only activity remains in recon",
+  );
 };

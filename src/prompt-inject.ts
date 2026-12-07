@@ -20,6 +20,8 @@ export const EXPLOIT_SKILLS = [
   "harness-jwt",
   "harness-logic-cve",
   "harness-component-cve",
+  "harness-cache-poison",
+  "harness-websocket",
 ] as const;
 
 /** Skills whose finding is visible and therefore owes a linked capture. */
@@ -204,58 +206,174 @@ const PASSIVE_SHELL_COMMANDS = new Set([
   "cp",
   "mv",
   "ln",
+  "tee",
   ":",
   "false",
   "sleep",
 ]);
 
+const SHELL_INTERPRETERS = new Set([
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ash",
+  "ksh",
+  "cmd",
+  "cmd.exe",
+  "powershell",
+  "powershell.exe",
+  "pwsh",
+]);
+
 const POC_SCRIPT_RE =
   /(?:^|[\s"'=:\\/])pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)\b/i;
 
-function leadingCommandName(input: unknown): string {
-  if (!input || typeof input !== "object") return "";
-  const rec = input as Record<string, unknown>;
-  let tokens: string[];
-  if (Array.isArray(rec.argv) && rec.argv.length > 0) {
-    tokens = rec.argv.map((part) => String(part ?? "").trim()).filter(Boolean);
-  } else {
-    const cmd =
-      typeof rec.command === "string"
-        ? rec.command
-        : typeof rec.cmd === "string"
-          ? rec.cmd
-          : "";
-    if (!cmd.trim()) return "";
-    tokens = cmd
+function tokensFromInput(input: unknown): string[] {
+  if (typeof input === "string") {
+    return input
       .trim()
       .split(/\s+/)
       .map((raw) => raw.replace(/^["']|["']$/g, ""))
       .filter(Boolean);
   }
-  let skipNext = false;
-  let inEnv = false;
-  for (const token of tokens) {
-    if (skipNext) {
-      skipNext = false;
+  if (!input || typeof input !== "object") return [];
+  const rec = input as Record<string, unknown>;
+  if (Array.isArray(rec.argv) && rec.argv.length > 0) {
+    return rec.argv.map((part) => String(part ?? "").trim()).filter(Boolean);
+  }
+  const cmd =
+    typeof rec.command === "string"
+      ? rec.command
+      : typeof rec.cmd === "string"
+        ? rec.cmd
+        : "";
+  if (!cmd.trim()) return [];
+  return cmd
+    .trim()
+    .split(/\s+/)
+    .map((raw) => raw.replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+}
+
+function leadingCommandName(input: unknown): string {
+  const tokens = tokensFromInput(input);
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      i += 1;
       continue;
     }
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
-    if (inEnv) {
-      if (token === "--") continue;
-      if (/^-[uCS]$/.test(token)) {
-        skipNext = true;
-        continue;
-      }
-      if (token.startsWith("-")) continue;
-    }
     const base = (token.split(/[\\/]/).pop() ?? "").toLowerCase();
-    if (!inEnv && base === "env") {
-      inEnv = true;
+    if (base === "env") {
+      i += 1;
+      while (i < tokens.length) {
+        if (tokens[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (/^-[uCS]$/.test(tokens[i])) {
+          i += 2;
+          continue;
+        }
+        if (tokens[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (base === "sudo") {
+      i += 1;
+      while (i < tokens.length) {
+        if (tokens[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (/^-[ugCDhprtT]$/.test(tokens[i])) {
+          i += 2;
+          continue;
+        }
+        if (tokens[i].startsWith("-")) {
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (base === "timeout") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-(?:k|s|--kill-after|--signal)$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      if (i < tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[i])) {
+        i += 1;
+      }
+      continue;
+    }
+    if (base === "nice") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-(?:n|--adjustment)$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "proxychains" || base === "proxychains4") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (tokens[i] === "-f") i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "stdbuf") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (/^-[ioe]$/.test(tokens[i])) i += 2;
+        else i += 1;
+      }
+      continue;
+    }
+    if (base === "nohup" || base === "time") {
+      i += 1;
       continue;
     }
     return base;
   }
   return "";
+}
+
+function inlineShellPayload(commandInput: unknown, rawText: string): string | null {
+  if (commandInput && typeof commandInput === "object") {
+    const rec = commandInput as Record<string, unknown>;
+    if (Array.isArray(rec.argv)) {
+      const idx = rec.argv.findIndex((t) =>
+        /^(?:-c|-lc|\/c|-command)$/i.test(String(t ?? "").trim()),
+      );
+      if (idx >= 0 && typeof rec.argv[idx + 1] === "string") {
+        return rec.argv[idx + 1] as string;
+      }
+    }
+  }
+  const m = /(?:^|\s)(?:-c|-lc|\/c|-command)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|([^\s;|&]+))/i.exec(
+    rawText,
+  );
+  return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
+}
+
+function sanitizeShellSegment(text: string): string {
+  return text
+    .replace(/https?:\/\/[^\s"'<>|]+/gi, " ")
+    .replace(/(?:^|\s)#[^\r\n]*/g, " ")
+    .replace(
+      /(?:^|\s)(?:>>?|-o|-O|--output(?:=|\s+))\s*["']?[^\s"'<>|;]+["']?/g,
+      " ",
+    );
 }
 
 function executionTextFromProof(
@@ -331,9 +449,30 @@ export function isPocEvidence(
   if (!extracted) return false;
   const leading = leadingCommandName(extracted.commandInput);
   if (leading && PASSIVE_SHELL_COMMANDS.has(leading)) return false;
+
+  if (leading && SHELL_INTERPRETERS.has(leading)) {
+    const inner = inlineShellPayload(extracted.commandInput, extracted.text);
+    if (inner !== null) {
+      const segments = inner
+        .split(/(?:&&|\|\||;|\||\r?\n)+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return segments.some((seg) => {
+        const segLead = leadingCommandName(seg);
+        if (segLead && PASSIVE_SHELL_COMMANDS.has(segLead)) return false;
+        return POC_SCRIPT_RE.test(sanitizeShellSegment(seg));
+      });
+    }
+  }
+
   let sanitized = extracted.text.replace(/https?:\/\/[^\s"'<>|]+/gi, " ");
   if (extracted.isShellCommand) {
-    sanitized = sanitized.replace(/(?:^|\s)#[^\r\n]*/g, " ");
+    sanitized = sanitizeShellSegment(sanitized);
+  } else {
+    sanitized = sanitized.replace(
+      /(?:^|\s)(?:>>?|-o|-O|--output(?:=|\s+))\s*["']?[^\s"'<>|;]+["']?/g,
+      " ",
+    );
   }
   return POC_SCRIPT_RE.test(sanitized);
 }

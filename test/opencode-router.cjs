@@ -122,6 +122,19 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(counterPaired.ids.includes("logic"), "business logic route matches payment state machine");
   assert.ok(counterPaired.skills.includes("counter-logic"), "paired business logic route includes counter-logic skill");
 
+  // Lot A: enforced specialist routes & modern offensive triggers
+  const adcs = routeFor("exploit ADCS ESC8 via certipy");
+  assert.ok(adcs.ids.includes("ad"), "ADCS/certipy routes to ad");
+  assert.ok(adcs.required.includes("harness-ad-enum"), "ad route enforces harness-ad-enum");
+  const cspt = routeFor("test Next.js Server Actions and client-side path traversal (cspt)");
+  assert.ok(cspt.ids.includes("web-deep"), "Next.js/CSPT routes to web-deep");
+  const pivotRoute = routeFor("set up evil-winrm and ssh tunnel via ssh-mcp");
+  assert.ok(pivotRoute.ids.includes("pivot"), "evil-winrm/ssh-mcp routes to pivot");
+  assert.ok(pivotRoute.required.includes("harness-network-pivot"), "pivot enforces harness-network-pivot");
+  const cveRoute = routeFor("forge a CVE PoC for component vulnerability");
+  assert.ok(cveRoute.required.includes("harness-component-cve"), "component route enforces harness-component-cve");
+  assert.match(fullTable, /ssh-mcp, ghidra/, "routing table advertises ssh-mcp and ghidra MCP servers");
+
   // A short keyword must not fire inside a longer word.
   const capital = routeFor("the capital of the country is unknown");
   assert.ok(!capital.ids.includes("api"), "boundary matching keeps 'api' out of 'capital'");

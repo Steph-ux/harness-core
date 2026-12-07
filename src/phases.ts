@@ -37,6 +37,7 @@ const RECON_TOOLS = new Set([
   "nmap", "masscan", "httpx", "dnsx", "subfinder", "amass",
   "whatweb", "wafw00f", "dig", "whois", "shodan", "censys",
   "theHarvester", "assetfinder", "bbot",
+  "fingerprintx", "tlsx", "naabu",
 ]);
 
 const ENUMERATE_TOOLS = new Set([
@@ -46,6 +47,10 @@ const ENUMERATE_TOOLS = new Set([
   "jsa", "retire", "webpack-analyzer",
   "mitmproxy", "burp", "zap", "cariddi",
   "cyber_source", "cyber_entity",
+  "wpscan", "graphql-cop", "kiterunner", "kr",
+  "enum4linux-ng", "ldapdomaindump", "rpcclient", "smbclient",
+  "snmpwalk", "onesixtyone", "jadx", "apktool",
+  "trivy", "gitleaks", "trufflehog",
 ]);
 
 export const EXPLOIT_TOOLS_SET = new Set([
@@ -53,14 +58,23 @@ export const EXPLOIT_TOOLS_SET = new Set([
   "nuclei", "xsstrike", "nosqlmap", "ysoserial",
   "hydra", "john", "hashcat", "responder", "impacket",
   "metasploit", "msfvenom", "searchsploit",
+  "netexec", "nxc", "certipy", "certipy-ad", "bloodyad",
+  "coercer", "mitm6", "krbrelayx", "ntlmrelayx", "kerbrute",
+  "phpggc", "smuggler", "interactsh-client", "jwt_tool",
+  "frida", "objection", "garak", "promptfoo", "poc-script",
+  "impacket-ntlmrelayx", "impacket-getST", "impacket-GetNPUsers",
+  "impacket-GetUserSPNs", "impacket-rbcd", "impacket-mssqlclient",
 ]);
 
 const EXPLOIT_TOOLS = EXPLOIT_TOOLS_SET;
 
 const POST_EXPLOIT_TOOLS = new Set([
-  "mimikatz", "rubeus", "bloodhound", "sharphound",
+  "mimikatz", "rubeus", "bloodhound", "bloodhound-python", "sharphound",
   "crackmapexec", "evil-winrm", "psexec", "wmiexec",
   "linpeas", "winpeas", "pspy",
+  "chisel", "ligolo", "ligolo-ng", "sliver", "sliver-client",
+  "kubectl", "proxychains", "proxychains4", "socat",
+  "impacket-secretsdump", "impacket-psexec", "impacket-wmiexec", "impacket-smbexec",
 ]);
 
 const REPORT_TOOLS = new Set([
@@ -74,6 +88,7 @@ const REPORT_TOOLS = new Set([
 
 export interface PhaseInput {
   toolsUsed: readonly string[];
+  recentTools?: readonly string[];
   observationCount: number;
   surfacesTotal: number;
   surfacesTested: number;
@@ -91,17 +106,26 @@ export function classifyToolPhase(tool: string): OffensivePhase | null {
   if (EXPLOIT_TOOLS.has(name)) return "exploit";
   if (ENUMERATE_TOOLS.has(name)) return "enumerate";
   if (RECON_TOOLS.has(name)) return "recon";
+  if (/^impacket-[a-z0-9_-]+$/i.test(name)) return "exploit";
   if (/(?:^|__)maltego[._]/i.test(name)) return "recon";
   if (/(?:^|__)burpsuite[._](?:sitemap|scope|spider)/i.test(name)) return "recon";
   if (
-    /(?:^|__)burpsuite[._](?:repeater|intruder|start_scan|collaborator|scanner)/i.test(
+    /(?:^|__)burpsuite[._](?:repeater|intruder|start_scan|collaborator|scanner|burp_send_to_repeater|burp_send_to_intruder)/i.test(
       name,
     )
   )
     return "exploit";
-  if (/(?:^|__)(?:burpsuite|chrome-devtools|playwright|rea)[._]/i.test(name))
+  if (
+    /(?:^|__)(?:burpsuite|chrome-devtools|playwright|rea|ghidra|craft-anything)[._]/i.test(
+      name,
+    )
+  )
     return "enumerate";
-  if (/(?:^|__)ssh-mcp[._]/i.test(name)) return "post-exploit";
+  if (
+    /(?:^|__)ssh-mcp[._]/i.test(name) ||
+    /^ssh_(?:exec|tunnel|sftp|session|job|network|server)$/i.test(name)
+  )
+    return "post-exploit";
   return null;
 }
 
@@ -134,6 +158,24 @@ export function detectPhase(input: PhaseInput): OffensivePhase {
 
   // Post-exploit: confirmed findings and post-exploit tools active
   if (input.confirmedFindings > 0 && postCount > 0) return "post-exploit";
+
+  // Recent-window activity overrides set-cardinality lock-in when chronological
+  // tool calls are provided: repeated exploit calls after broad recon enter exploit.
+  if (Array.isArray(input.recentTools) && input.recentTools.length > 0) {
+    const classifiedTail = input.recentTools
+      .map((t) => classifyToolPhase(t))
+      .filter((p): p is OffensivePhase => p !== null)
+      .slice(-8);
+    let recentRecon = 0;
+    let recentExploit = 0;
+    for (const p of classifiedTail) {
+      if (p === "recon") recentRecon += 1;
+      else if (p === "exploit") recentExploit += 1;
+    }
+    if (recentExploit >= 2 || (recentExploit > 0 && recentExploit >= recentRecon)) {
+      return "exploit";
+    }
+  }
 
   // Exploit: exploit tools are the dominant activity
   if (exploitCount > 0 && exploitCount >= reconCount) return "exploit";

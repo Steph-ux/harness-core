@@ -553,6 +553,59 @@ module.exports = async ({ assert, jiti, skip }) => {
     );
     store2.close();
 
+    // Lot A regressions: MCP isError marks observation failed; non-process MCP/shell
+    // observations can be rendered with action=evidence (without processId), while passive tools are refused.
+    const mcpErrObsId = observationId("ses_cap", "call-mcp-err");
+    await fixture.hooks.get("execute.after")({
+      tool: "burpsuite_repeater_send_request",
+      sessionID: "ses_cap",
+      id: "call-mcp-err",
+      input: { host: "example.test" },
+      status: "completed",
+      result: { isError: true, content: [{ type: "text", text: "Connection refused" }] },
+    });
+    const storeMcp = new KnowledgeStore(path.join(state, "knowledge.sqlite"));
+    const mcpErrObs = storeMcp.evidence(scope, [mcpErrObsId])[0];
+    assert.equal(mcpErrObs.success, false, "MCP result.isError === true records failed observation");
+    storeMcp.close();
+    await assert.rejects(
+      () => call({ action: "evidence", observationId: mcpErrObsId }),
+      /successful observation/,
+      "failed MCP observation is refused for evidence capture",
+    );
+
+    const mcpOkObsId = observationId("ses_cap", "call-mcp-ok");
+    await fixture.hooks.get("execute.after")({
+      tool: "burpsuite_repeater_send_request",
+      sessionID: "ses_cap",
+      id: "call-mcp-ok",
+      input: { host: "example.test", port: 443 },
+      status: "completed",
+      result: { content: [{ type: "text", text: "HTTP/1.1 200 OK\r\nX-Test: confirmed" }] },
+    });
+    const mcpShot = JSON.parse(
+      (await call({ action: "evidence", observationId: mcpOkObsId, label: "burp" })).content,
+    );
+    assert.equal(mcpShot.kind, "rendered-observation", "non-process MCP observation renders cleanly");
+    assert.equal(mcpShot.observationId, mcpOkObsId, "MCP capture links to observationId");
+    assert.match(String(mcpShot.traceHash ?? ""), /^[0-9a-f]{64}$/, "MCP capture binds output hash");
+    assert.ok(fs.existsSync(mcpShot.path), "MCP capture PNG exists on disk");
+
+    const readObsId = observationId("ses_cap", "call-read-file");
+    await fixture.hooks.get("execute.after")({
+      tool: "read_file",
+      sessionID: "ses_cap",
+      id: "call-read-file",
+      input: { path: "pocs/xss.py" },
+      status: "completed",
+      result: { content: "print(1)" },
+    });
+    await assert.rejects(
+      () => call({ action: "evidence", observationId: readObsId }),
+      /requires an execution or external tool observation/,
+      "passive read_file observation is refused by evidence capture",
+    );
+
     await assert.rejects(
       () =>
         call({

@@ -298,4 +298,44 @@ module.exports = async ({ assert, jiti }) => {
     true,
     "env wrapper executing real python3 PoC is accepted",
   );
+
+  // Lot A regressions: inline bash -c passive spoof, download output flags, sudo wrappers,
+  // and cache-poison / websocket PoC requirements
+  for (const spoof of [
+    { command: 'bash -c "echo pocs/fake.py"' },
+    { command: 'sh -c "cat pocs/fake.py"' },
+    { command: 'sh -c "true # pocs/fake.py"' },
+    { argv: ["bash", "-c", "echo pocs/fake.py"] },
+    { command: "curl -o pocs/fake.py https://example.test/x" },
+    { command: "wget -O pocs/fake.py https://example.test/x" },
+    { command: "python3 -c 'print(1)' > pocs/fake.py" },
+    { command: "sudo echo pocs/fake.py" },
+  ]) {
+    assert.equal(
+      isPocEvidence(spoof, "ok", "shell"),
+      false,
+      `spoofed non-execution PoC claim is rejected: ${JSON.stringify(spoof)}`,
+    );
+  }
+  assert.equal(
+    isPocEvidence({ command: 'bash -c "cd /tmp && python3 pocs/real.py"' }, "ok", "shell"),
+    true,
+    "bash -c chained real PoC execution is accepted",
+  );
+  assert.equal(
+    isPocEvidence({ command: "python3 pocs/real.py -o /tmp/out.json" }, "ok", "shell"),
+    true,
+    "real PoC script writing unrelated -o output file is still accepted",
+  );
+  for (const exploitSkill of ["harness-cache-poison", "harness-websocket"]) {
+    assert.match(
+      proofGaps({
+        skills: [exploitSkill],
+        evidence,
+        captures: [{ observationId: "obs-r" }],
+      }).join(" "),
+      /pocs\//,
+      `${exploitSkill} requires a PoC script in proofGaps`,
+    );
+  }
 };

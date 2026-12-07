@@ -221,6 +221,7 @@ function outputText(result: any): string {
  */
 function succeeded(event: any): boolean {
   if (event.status !== "completed") return false;
+  if (event.result?.isError === true) return false;
   const metadata = event.result?.metadata ?? {};
   if (metadata.evidenceSuccess === false) return false;
   if (event.tool === "cyber_process") return metadata.evidenceSuccess === true;
@@ -228,6 +229,7 @@ function succeeded(event: any): boolean {
   if (typeof metadata.exit === "number" && metadata.exit !== 0) return false;
   const output = event.result?.output;
   if (output && typeof output === "object") {
+    if (output.isError === true) return false;
     if (output.status === "error" || output.status === "failed") return false;
     if (typeof output.exit === "number" && output.exit !== 0) return false;
   }
@@ -960,6 +962,25 @@ export default {
           const ts = Date.parse(String(timestamp ?? ""));
           return Number.isFinite(ts) && ts >= missionCutoff;
         };
+        let missionFindings:
+          | { id: string; title: string; severity: string; status: string }[]
+          | undefined;
+        let allMissionFindings: any[] = [];
+        try {
+          if (mission) {
+            allMissionFindings = platform.findings(scope, mission.id);
+            missionFindings = allMissionFindings
+              .slice(-8)
+              .map((f: any) => ({
+                id: f.id,
+                title: f.title,
+                severity: f.severity,
+                status: f.status,
+              }));
+          }
+        } catch {
+          /* Platform findings are advisory here; do not block context build. */
+        }
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
         // A read failure here must never hold the turn.
@@ -977,6 +998,7 @@ export default {
               .filter((o: any) => afterCutoff(o?.timestamp)),
             tasks,
             hypotheses: investigation.hypotheses(scope, mission?.id),
+            findings: allMissionFindings,
             coverage,
             nowMs: invNowMs,
           });
@@ -988,24 +1010,10 @@ export default {
         } catch {
           /* The arbiter reads; a read failure is not a reason to stop the turn. */
         }
-        let missionFindings:
-          | { id: string; title: string; severity: string; status: string }[]
-          | undefined;
         let entitySummary:
           | { type: string; count: number; sample: string[] }[]
           | undefined;
         try {
-          if (mission) {
-            missionFindings = platform
-              .findings(scope, mission.id)
-              .slice(-8)
-              .map((f: any) => ({
-                id: f.id,
-                title: f.title,
-                severity: f.severity,
-                status: f.status,
-              }));
-          }
           const rawEntities = platform
             .entities(scope, { limit: 60 })
             .filter((ent: any) => afterCutoff(ent?.updated));
@@ -3373,7 +3381,7 @@ export default {
       editor.add({
         name: "cyber_capture",
         description:
-          "Take a visual attestation linked to an existing observation (never use this tool to browse or explore a page — inspect web pages with playwright or chrome-devtools MCP first, then pass the resulting observationId here). Browser captures use action browser with observationId plus either file (existing PNG from playwright/chrome-devtools) or url (isolated private-display browser; never attaches to operator browser or CDP port, never steals focus). Terminal captures use action evidence with both processId and observationId. action shot refuses a browser window.",
+          "Take a visual attestation linked to an existing observation (never use this tool to browse or explore a page — inspect web pages with playwright or chrome-devtools MCP first, then pass the resulting observationId here). Browser captures use action browser with observationId plus either file (existing PNG from playwright/chrome-devtools) or url (isolated private-display browser; never attaches to operator browser or CDP port, never steals focus). Evidence captures use action evidence with observationId (plus processId for cyber_process traces; omit processId to render a successful MCP or shell execution observation). action shot refuses a browser window.",
         input: {
           type: "object",
           properties: {
@@ -3381,12 +3389,12 @@ export default {
               type: "string",
               enum: ["windows", "shot", "evidence", "browser"],
               description:
-                "List the windows of the display, capture one non-browser window, capture the terminal of the harness, or capture a URL in an isolated private-display browser.",
+                "List the windows of the display, capture one non-browser window, render evidence from a verified trace or tool observation, or capture a URL in an isolated private-display browser.",
             },
             processId: {
               type: "string",
               description:
-                "Required for action evidence (alongside observationId): the finished process whose verified recorded trace is rendered. No command is rerun.",
+                "Required for cyber_process traces under action evidence (alongside observationId): the finished process whose verified recorded trace is rendered. Omit for non-process execution or MCP observations (e.g., burpsuite, ssh-mcp, ghidra).",
             },
             window: {
               type: "string",
@@ -3472,30 +3480,107 @@ export default {
                 "an evidence capture needs the observation it attests",
               );
             const proof = knowledge.evidence(scope, [input.observationId])[0];
-            if (
-              !input.processId ||
-              proof.tool !== "cyber_process" ||
-              proof.input?.action !== "read" ||
-              proof.input?.id !== input.processId
-            )
-              throw new Error(
-                "Capture requires the observation of this process read",
-              );
-            const record = processes.get(scope, input.processId);
-            let outcome: ReturnType<typeof verifiedOutcome> | undefined;
-            try {
-              outcome = verifiedOutcome(record);
-            } catch (error) {
-              throw new Error(
-                `A capture requires an untampered verified trace (${error instanceof Error ? error.message : String(error)})`,
-              );
+            const cleanTrace = (raw: string) =>
+              raw
+                .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
+                .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+                .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
+                .replace(/\s+$/, "");
+
+            let rawBody = "";
+            let commandLabel = "";
+            let extraLinkFields: Record<string, unknown> = {};
+
+            if (input.processId || proof.tool === "cyber_process") {
+              if (
+                !input.processId ||
+                proof.tool !== "cyber_process" ||
+                proof.input?.action !== "read" ||
+                proof.input?.id !== input.processId
+              )
+                throw new Error(
+                  "Capture requires the observation of this process read",
+                );
+              const record = processes.get(scope, input.processId);
+              let outcome: ReturnType<typeof verifiedOutcome> | undefined;
+              try {
+                outcome = verifiedOutcome(record);
+              } catch (error) {
+                throw new Error(
+                  `A capture requires an untampered verified trace (${error instanceof Error ? error.message : String(error)})`,
+                );
+              }
+              if (!outcome || outcome.status === "running") {
+                const liveStatus = processStatus(record);
+                throw new Error(
+                  `A capture requires a finished, verified trace (process ${input.processId} is currently ${liveStatus}; call cyber_process action=read with waitMs until it finishes, then pass the new observationId)`,
+                );
+              }
+              rawBody = readTrace(record.logPath, 2000);
+              commandLabel = record.command;
+              extraLinkFields = {
+                kind: "rendered-trace",
+                processId: input.processId,
+                traceHash: outcome.traceHash,
+              };
+            } else {
+              if (!proof.success)
+                throw new Error("A capture requires a successful observation");
+              const nonExecTools = new Set([
+                "read",
+                "read_file",
+                "write",
+                "write_file",
+                "edit",
+                "edit_file",
+                "glob",
+                "grep",
+                "list",
+                "ls",
+                "cyber_capture",
+                "cyber_tasks",
+                "cyber_finding",
+                "cyber_mission",
+                "cyber_report",
+                "cyber_entity",
+                "cyber_source",
+                "cyber_investigation",
+              ]);
+              const toolName = String(proof.tool ?? "").trim();
+              if (!toolName || nonExecTools.has(toolName.toLowerCase())) {
+                throw new Error(
+                  "Evidence capture without processId requires an execution or external tool observation",
+                );
+              }
+              rawBody = String(proof.output ?? "");
+              if (!cleanTrace(rawBody)) {
+                throw new Error("the observation output is empty");
+              }
+              if ((toolName === "shell" || toolName === "bash") && proof.input && typeof proof.input === "object") {
+                commandLabel = String(
+                  proof.input.command ?? proof.input.cmd ?? toolName,
+                ).slice(0, 160);
+              } else {
+                let compactInput = "";
+                try {
+                  compactInput =
+                    proof.input && typeof proof.input === "object"
+                      ? JSON.stringify(proof.input)
+                      : "";
+                } catch {
+                  compactInput = "";
+                }
+                commandLabel = compactInput && compactInput !== "{}"
+                  ? `${toolName}(${compactInput})`.slice(0, 120)
+                  : toolName;
+              }
+              extraLinkFields = {
+                kind: "rendered-observation",
+                tool: toolName,
+                traceHash: createHash("sha256").update(rawBody).digest("hex"),
+              };
             }
-            if (!outcome || outcome.status === "running") {
-              const liveStatus = processStatus(record);
-              throw new Error(
-                `A capture requires a finished, verified trace (process ${input.processId} is currently ${liveStatus}; call cyber_process action=read with waitMs until it finishes, then pass the new observationId)`,
-              );
-            }
+
             const name = captureName(
               input.observationId,
               `${input.label ?? "evidence"}-${randomUUID().slice(0, 8)}`,
@@ -3505,11 +3590,7 @@ export default {
             // The image is the terminal view of the recorded trace: the command
             // and its output. Provenance stays in the audit link, not burned
             // into the page that goes to the client.
-            const body = readTrace(record.logPath, 2000)
-              .replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, "")
-              .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-              .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "")
-              .replace(/\s+$/, "");
+            const body = cleanTrace(rawBody);
             const lines = body.split("\n"),
               shown = lines.slice(0, 40);
             if (lines.length > shown.length) shown.push("…");
@@ -3525,7 +3606,7 @@ export default {
                 shown.join("\n"),
                 dest,
                 title,
-                record.command,
+                commandLabel,
                 cwd,
               );
               const destStat = fs.statSync(dest);
@@ -3543,9 +3624,7 @@ export default {
               throw error;
             }
             const link = {
-              kind: "rendered-trace",
-              processId: input.processId,
-              traceHash: outcome.traceHash,
+              ...extraLinkFields,
               observationId: input.observationId ?? "",
               path: dest,
               renderer,

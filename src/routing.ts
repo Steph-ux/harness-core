@@ -251,6 +251,20 @@ export const ROUTES: readonly Route[] = [
       "phpggc",
       "phar",
       "viewstate",
+      "rce",
+      "command injection",
+      "os command",
+      "cspt",
+      "client-side path traversal",
+      "cache deception",
+      "web cache deception",
+      "next.js",
+      "server actions",
+      "rsc",
+      "php filter",
+      "single-packet",
+      "h2 desync",
+      "client-side desync",
     ],
     hint: "One field per mutation, OOB control. Covers SSRF, SSTI, XXE, deser, file upload, websocket, cache poison, smuggling, prototype pollution, race, traversal.",
     label: "web-deep",
@@ -328,6 +342,14 @@ export const ROUTES: readonly Route[] = [
       "refresh",
       "assertion",
       "saml",
+      "xsw",
+      "mfa",
+      "passkey",
+      "webauthn",
+      "account takeover",
+      "password reset",
+      "magic link",
+      "session puzzling",
       "jeton",
     ],
     hint: "Decoded claims versus what the server actually accepts.",
@@ -362,6 +384,8 @@ export const ROUTES: readonly Route[] = [
       "counter-logic",
       "race condition",
       "toctou",
+      "single-packet",
+      "last-byte sync",
       "idempotency",
       "logique metier",
       "double spend",
@@ -468,6 +492,7 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "cloud",
+    enforce: true,
     skills: ["harness-cloud-enum"],
     tools: [
       "cloudflare.cf_security",
@@ -506,12 +531,13 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "binary",
+    enforce: true,
     skills: ["harness-ghidra"],
     tools: [
-      "rea.open_binary",
-      "ghidra.decompile_function",
-      "craft-anything.core_target_open",
-      "craft-anything.core_investigation_show",
+      "rea_open_binary",
+      "ghidra_decompile_function",
+      "craft-anything_core_target_open",
+      "craft-anything_core_investigation_show",
     ],
     triggers: [
       "ghidra",
@@ -532,6 +558,7 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "mobile",
+    enforce: true,
     skills: ["harness-mobile-pentest"],
     tools: [],
     triggers: [
@@ -649,8 +676,9 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "ad",
+    enforce: true,
     skills: ["harness-ad-enum"],
-    tools: [],
+    tools: ["cyber_process"],
     triggers: [
       "active directory",
       "kerberos",
@@ -661,8 +689,10 @@ export const ROUTES: readonly Route[] = [
       "bloodhound",
       "annuaire ad",
       "ntlm",
+      "ntlm relay",
       "net-exec",
       "netexec",
+      "nxc",
       "impacket",
       "sharphound",
       "rubeus",
@@ -672,6 +702,21 @@ export const ROUTES: readonly Route[] = [
       "silver ticket",
       "pass the hash",
       "pass the ticket",
+      "adcs",
+      "certipy",
+      "esc1",
+      "esc4",
+      "esc8",
+      "rbcd",
+      "shadow credentials",
+      "sccm",
+      "coercer",
+      "mitm6",
+      "bloodyad",
+      "evil-winrm",
+      "mssql",
+      "gpo abuse",
+      "acl abuse",
     ],
     hint: "Read-only from an approved domain-joined foothold; no destructive write.",
     label: "ad enum",
@@ -679,8 +724,9 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "pivot",
+    enforce: true,
     skills: ["harness-network-pivot"],
-    tools: [],
+    tools: ["ssh-mcp_ssh_exec", "ssh-mcp_ssh_tunnel", "cyber_process"],
     triggers: [
       "pivot",
       "lateral movement",
@@ -697,6 +743,13 @@ export const ROUTES: readonly Route[] = [
       "proxychains",
       "socks",
       "smb relay",
+      "ssh-mcp",
+      "ssh tunnel",
+      "wmiexec",
+      "psexec",
+      "evil-winrm",
+      "smbexec",
+      "secretsdump",
     ],
     hint: "Bounded discovery from an approved foothold; never destructive.",
     label: "network pivot",
@@ -705,6 +758,7 @@ export const ROUTES: readonly Route[] = [
 
   {
     id: "component",
+    enforce: true,
     skills: ["harness-component-cve", "harness-learned-0day"],
     tools: [],
     triggers: [
@@ -726,6 +780,7 @@ export const ROUTES: readonly Route[] = [
   },
   {
     id: "container",
+    enforce: true,
     skills: ["harness-container"],
     tools: [],
     triggers: ["docker", "kubernetes", "container", "pod", "dockerfile"],
@@ -1378,7 +1433,7 @@ export const ROUTING_TABLE_BUDGET = 2500;
 export const routingTableHeader = `${ROUTER_MARKER} Mandatory method map. If a row matches, call that skill id before acting: it carries the procedure and evidence contract.`;
 
 export const routingTableFooter =
-  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, rea. Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
+  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, rea, ssh-mcp, ghidra. Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
 
 export function routingTable(): string {
   const keptRows: string[] = [];
