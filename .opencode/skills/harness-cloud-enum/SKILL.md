@@ -135,7 +135,7 @@ Pipeline definitions with long-lived cloud keys in plaintext, OIDC trust allowin
 
 Instance metadata reachable from the workload (`169.254.169.254`), IMDSv1 still enabled (SSRF → credential theft), a pod or function able to reach the metadata service, and a workload identity federated to a foreign principal. On a live host this is a single read of the metadata route through the workload, tied to the SSRF observation — never an unbounded crawl.
 
-- AWS: IMDSv2 required (`aws ec2 describe-instances` → `HttpTokens: required`)
+- AWS: IMDSv2 required (`aws ec2 describe-instances` → `HttpTokens: required` and `HttpPutResponseHopLimit <= 2` for containers); read-only IAM policy/trust review for `iam:PassRole` + `sts:AssumeRole` / Lambda execution role boundaries and cross-account ExternalId / Principal isolation
 - GCP: `--metadata` / workload identity pool federated to an external IdP
 - Azure: IMDS + managed identity assigned to the resource
 

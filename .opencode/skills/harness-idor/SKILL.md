@@ -72,6 +72,7 @@ Restore write canaries. No customer id enumeration. Public-by-design catalogs, c
 
 ### Evidence ids
 
+- **Burp MCP workflow**: capture own-account traffic via `burpsuite_get_proxy_history` and replay cross-account IDOR/BOLA probes cleanly via `burpsuite_repeater_send_request` with actor A and actor B headers, always keeping own, cross, and missing-id observations separate.
 Keep A-own, B-own, missing, A-for-B and unauthenticated observations distinct.
 For writes add the independent B read and restoration record.
 Missing ownership or denial evidence leaves a candidate. `contains` is B's private marker.

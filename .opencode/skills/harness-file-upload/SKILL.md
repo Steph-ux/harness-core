@@ -116,6 +116,7 @@ For any uploaded file that passes validation:
 
 ## Proof contract
 
+- **Burp MCP workflow**: inspect upload multipart serialization via `burpsuite_repeater_send_request` and use `burpsuite_collaborator_generate_payload` + `burpsuite_collaborator_poll_interactions` when verifying SVG/XXE/SSRF callbacks in processed files (paired with a rejected-magic control).
 A finding needs the validation mechanism, observed boundary violation, fresh reproduction,
 legitimate positive control and actually executed rejecting/non-executing negative controls.
 Storage alone is a lead unless a documented storage or isolation boundary is violated.

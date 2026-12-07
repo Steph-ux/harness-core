@@ -64,6 +64,7 @@ Do not send 100 aliases. One batch of two queries is the DoS ceiling. A single s
 
 ### Evidence ids
 
+- **Burp MCP workflow**: replay single-field authorization, alias, and batch queries cleanly via `burpsuite_repeater_send_request` (and inspect captured operations from `burpsuite_get_proxy_history`), keeping `data:null` denials as negative controls.
 Introspection, allowed, forbidden, optional depth/batch. `contains` is the leaked field in `data`, not HTTP 200. `data:null` is the negative control.
 
 ### Mutations

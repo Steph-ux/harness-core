@@ -79,6 +79,7 @@ Record observation ids for original, flip, and the winning probe. Missing any â†
 
 ### Token handling
 
+- Burp MCP workflow: decode headers/claims locally with `burpsuite_decoder_decode`, then replay one mutation per request (`alg=none`, RS256â†’HS256, `kid`, `jku`/`x5u`) with `burpsuite_repeater_send_request`, always paired with a valid-signature control and a tampered-signature rejection control.
 Ledger stores SHA256 only. Compact serialization never in titles. `jku` only to an OOB you control. Expired and nbf are separate rows.
 
 ### Stop

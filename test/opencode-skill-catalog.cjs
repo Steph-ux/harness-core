@@ -111,4 +111,36 @@ module.exports = async ({ assert, jiti }) => {
         `${skill} checklist covers the ${profile} step: "${step}"`,
       );
   }
+
+  // Lot B regressions: Linux null sink in harness-oauth2 and Burp MCP coverage in core web/auth skills.
+  const oauthBody = read("harness-oauth2") ?? "";
+  assert.doesNotMatch(
+    oauthBody,
+    /"-o","NUL"/,
+    "harness-oauth2 uses /dev/null rather than Windows NUL in curl argv",
+  );
+  assert.ok(
+    oauthBody.includes('"-o","/dev/null"'),
+    "harness-oauth2 uses POSIX /dev/null in curl argv",
+  );
+  for (const skill of [
+    "harness-sqli",
+    "harness-xss",
+    "harness-web-deep",
+    "harness-idor",
+    "harness-jwt",
+    "harness-oauth2",
+    "harness-business-logic",
+    "harness-graphql",
+    "harness-cache-poison",
+    "harness-api-testing",
+    "harness-websocket",
+  ]) {
+    const body = read(skill) ?? "";
+    assert.match(
+      body,
+      /burpsuite_(?:repeater_send_request|get_proxy_history|collaborator_generate_payload|intruder_start_attack|proxy_get_websockets)/,
+      `${skill} documents Burp MCP workflow`,
+    );
+  }
 };

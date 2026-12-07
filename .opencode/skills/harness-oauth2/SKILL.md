@@ -30,7 +30,7 @@ Protected-resource request after that is the session proof.
 ### 3. Unregistered redirect
 
 ```
-cyber_process argv=["curl","-sS","-D","-","-o","NUL","<authorize>?client_id=<id>&redirect_uri=https://attacker.example/cb&response_type=code"]
+cyber_process argv=["curl","-sS","-D","-","-o","/dev/null","<authorize>?client_id=<id>&redirect_uri=https://attacker.example/cb&response_type=code"]
 ```
 
 `400 invalid_redirect_uri` = negative control. `302` to unregistered with a `code` = signal.
@@ -63,6 +63,13 @@ Implicit and device-code: `not-tested` unless named. Redact codes. Capture the c
 ```
 cyber_process argv=["curl","-sS","-D","-","-G","<authorize>","--data-urlencode","redirect_uri=https://attacker.example/cb"]
 ```
+
+### 7. Burp MCP, SAML, MFA & recovery checks
+
+- Use `burpsuite_repeater_send_request` to replay `redirect_uri` parser variations (trailing slash, `@`, path prefix, subdomain suffix) alongside `burpsuite_collaborator_generate_payload` and `burpsuite_collaborator_poll_interactions` for callback confirmation on an approved sink.
+- SAML SP checks (when SAML SSO is in scope): compare a valid signed assertion against XML signature stripping, signature-element duplication/wrapping (XSW), and `Recipient`/`Audience` mismatch using an unsigned or wrong-audience control.
+- MFA / WebAuthn / Passkey boundary: verify whether pre-MFA session tokens can access post-MFA endpoints directly (`401`/`403` = negative control) and verify challenge single-use enforcement.
+- Account-recovery checks (test accounts only): test password-reset `Host` / `X-Forwarded-Host` normalization, case/Unicode email collision on synthetic accounts, and single-use magic-link invalidation.
 
 ### Evidence ids
 

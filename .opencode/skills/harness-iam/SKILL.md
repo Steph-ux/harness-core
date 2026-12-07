@@ -106,6 +106,8 @@ Use read-only simulation for write-sensitive permissions; simulation is not runt
 | Old token retains access after revocation | token age and documented revocation window | evaluate against that window |
 | Explicit deny overrides an inherited allow | policy and denied request | negative control |
 | Simulator permits `iam:PassRole` | principal, resource and conditions | simulated permission only |
+| `sts:AssumeRole` fails across unrelated account / role | STS AccessDenied response | cross-account negative control |
+| Federation `aud` / `sub` mismatch rejected | IdP claim diff and 401/403 | OIDC/SAML audience boundary |
 | Tenant B reads a private tenant A object | two owned actors and owner baseline | horizontal isolation candidate |
 
 A successful SSO login does not grant every downstream service permission.

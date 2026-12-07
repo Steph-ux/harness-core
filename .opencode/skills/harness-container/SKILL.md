@@ -74,6 +74,8 @@ Link `technology:container:<digest>` in the entity graph. CVEs on the image go t
 |---|---|---|
 | privileged | same in live pod json | drop-ALL pod |
 | hostPath / docker.sock | volumeMounts snippet | volume absent |
+| Kubelet / etcd exposure flags | `--anonymous-auth`, `--client-cert-auth` config read | TLS + auth enabled control |
+| RBAC `pods/exec`, `secrets`, `impersonate` | `kubectl auth can-i` on subject vs least-priv SA | least-privilege SA denied |
 | SA token default | automount true | automount false |
 | runAsUser 0 | securityContext | non-root |
 | public pull | crane/skopeo 200 anon | 401 without creds |

@@ -65,7 +65,14 @@ cyber_process argv=["curl","-sS","-D","-","-H","Content-Type: application/json",
 cyber_process argv=["curl","-sS","-D","-","--data","q={{7*7}}","<url>"]
 ```
 
-OOB listener is its own observation. Correlation id in the callback path.
+OOB listener is its own observation (`burpsuite_collaborator_generate_payload` + `burpsuite_collaborator_poll_interactions` or `interactsh-client`). Replay manual mutations with `burpsuite_repeater_send_request`. Correlation id in the callback path.
+
+### Modern Web / Framework checks (one per hypothesis)
+
+- **HTTP/2 Single-Packet / Last-Byte Sync**: test bounded concurrent requests to a single-use endpoint; pair with serial execution control.
+- **HTTP/2 & Client-Side Desync**: check H2 downgrade header preservation (`Content-Length` vs `Transfer-Encoding` / pseudo-headers) and `Connection: keep-alive` queue reuse on a lab/approved target with a benign POST control.
+- **Framework routing / middleware**: verify protected Next.js / RSC / Server Actions routes reject direct calls without valid session cookies or internal middleware bypass headers (negative control: clean unauthenticated request returns `401`/`403`/`307`).
+- **CSPT & File Inclusion**: verify client-side path traversal segments stay normalized, and check `php://filter` / wrapper restrictions on approved file-inclusion sinks alongside an inert filename control.
 
 ### WAF
 
