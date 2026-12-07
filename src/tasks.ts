@@ -79,6 +79,52 @@ export interface TaskNode extends Task {
   children: TaskNode[];
 }
 
+export interface CherryTreeAsset {
+  type: string;
+  key: string;
+  updated?: string;
+  observationIds?: string[];
+}
+
+export interface CherryTreeFinding {
+  id: string;
+  title: string;
+  severity: string;
+  status: string;
+}
+
+export interface CherryTreeExtras {
+  assets?: readonly CherryTreeAsset[];
+  findings?: readonly CherryTreeFinding[];
+}
+
+function groupAssetsForExport(
+  assets?: readonly CherryTreeAsset[],
+): { total: number; groups: [string, CherryTreeAsset[]][] } {
+  if (!assets?.length) return { total: 0, groups: [] };
+  const map = new Map<string, Map<string, CherryTreeAsset>>();
+  for (const a of assets) {
+    if (!a || typeof a.type !== "string" || typeof a.key !== "string") continue;
+    const type = a.type.trim();
+    const key = a.key.trim();
+    if (!type || !key) continue;
+    let bucket = map.get(type);
+    if (!bucket) {
+      bucket = new Map<string, CherryTreeAsset>();
+      map.set(type, bucket);
+    }
+    if (!bucket.has(key)) bucket.set(key, { ...a, type, key });
+  }
+  const groups: [string, CherryTreeAsset[]][] = [...map.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([type, bucket]) => [
+      type,
+      [...bucket.values()].sort((a, b) => a.key.localeCompare(b.key)),
+    ]);
+  const total = groups.reduce((sum, [, items]) => sum + items.length, 0);
+  return { total, groups };
+}
+
 /** A sub-step is addressed when it closed with proof, or was blocked with a reason. */
 export function taskAddressed(task: Task): boolean {
   return (
@@ -438,7 +484,12 @@ export class TaskStore {
   }
 
   /** A Markdown outline a person can read, and an editor like CherryTree can import. */
-  markdown(scope: string, missionId?: string, heading?: string): string {
+  markdown(
+    scope: string,
+    missionId?: string,
+    heading?: string,
+    extras?: CherryTreeExtras,
+  ): string {
     const title = heading?.trim()
       ? `# Coverage map — ${heading.trim()}`
       : "# Coverage map";
@@ -464,11 +515,43 @@ export class TaskStore {
       }
     };
     walk(this.tree(scope, missionId), 0);
+
+    const groupedAssets = groupAssetsForExport(extras?.assets);
+    if (groupedAssets.total > 0) {
+      lines.push("", `## Asset inventory (${groupedAssets.total})`, "");
+      for (const [type, items] of groupedAssets.groups) {
+        lines.push(`- **${type}** (${items.length}):`);
+        for (const item of items.slice(0, 500)) {
+          const obsNote = item.observationIds?.length
+            ? ` *(obs: ${item.observationIds.length})*`
+            : "";
+          lines.push(`  - ${item.key}${obsNote}`);
+        }
+        if (items.length > 500) {
+          lines.push(`  - ... (+${items.length - 500} more)`);
+        }
+      }
+    }
+
+    const findings = extras?.findings ?? [];
+    if (findings.length > 0) {
+      lines.push("", `## Findings (${findings.length})`, "");
+      for (const f of findings) {
+        const sev = String(f.severity ?? "info").toUpperCase();
+        lines.push(`- [${sev}] ${f.title} (${f.id}, ${f.status})`);
+      }
+    }
+
     return lines.join("\n") + "\n";
   }
 
   /** Native CherryTree XML (.ctd) representation of the coverage tree. */
-  cherryTreeXml(scope: string, missionId?: string, title?: string): string {
+  cherryTreeXml(
+    scope: string,
+    missionId?: string,
+    title?: string,
+    extras?: CherryTreeExtras,
+  ): string {
     const rows = this.filterRows(this.load(scope), missionId);
     const roots = this.tree(scope, missionId);
     const counts = {
@@ -540,7 +623,78 @@ export class TaskStore {
     const rootBlock = childrenXml
       ? `${rootOpen}\n${rootRich}\n${childrenXml}\n  </node>`
       : `${rootOpen}\n${rootRich}\n  </node>`;
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<cherrytree>\n  <bookmarks list=""/>\n${rootBlock}\n</cherrytree>\n`;
+
+    const topBlocks = [rootBlock];
+
+    const groupedAssets = groupAssetsForExport(extras?.assets);
+    if (groupedAssets.total > 0) {
+      const invUid = nextId++;
+      const invSummary = groupedAssets.groups
+        .map(([type, items]) => `${type}: ${items.length}`)
+        .join(" | ");
+      const typeNodes = groupedAssets.groups
+        .map(([type, items]) => {
+          const typeUid = nextId++;
+          const lines = items.slice(0, 500).map((item) => {
+            const obs = item.observationIds?.length
+              ? ` (obs: ${item.observationIds.length})`
+              : "";
+            return `${item.key}${obs}`;
+          });
+          if (items.length > 500) {
+            lines.push(`... (+${items.length - 500} more)`);
+          }
+          return [
+            `    <node unique_id="${typeUid}" master_id="0" name="${xmlEscape(`${type} (${items.length})`)}" prog_lang="custom-colors" tags="inventory" readonly="1" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="0" foreground="" ts_creation="${stampSec}" ts_lastsave="${stampSec}">`,
+            `      <rich_text>${xmlEscape(lines.join("\n"))}</rich_text>`,
+            `    </node>`,
+          ].join("\n");
+        })
+        .join("\n");
+      topBlocks.push(
+        [
+          `  <node unique_id="${invUid}" master_id="0" name="${xmlEscape(`Asset inventory (${groupedAssets.total})`)}" prog_lang="custom-colors" tags="inventory" readonly="1" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="1" foreground="#3b82f6" ts_creation="${stampSec}" ts_lastsave="${stampSec}">`,
+          `    <rich_text>${xmlEscape(invSummary)}</rich_text>`,
+          typeNodes,
+          `  </node>`,
+        ].join("\n"),
+      );
+    }
+
+    const findings = extras?.findings ?? [];
+    if (findings.length > 0) {
+      const findUid = nextId++;
+      const findingColor = (sev: string): string => {
+        const s = sev.toLowerCase();
+        if (s === "critical" || s === "high") return "#ef4444";
+        if (s === "medium") return "#f59e0b";
+        if (s === "low") return "#3b82f6";
+        return "#6b7280";
+      };
+      const findingNodes = findings
+        .map((f) => {
+          const uid = nextId++;
+          const sev = String(f.severity ?? "info").toUpperCase();
+          const fg = findingColor(String(f.severity ?? ""));
+          const body = [`ID: ${f.id}`, `Severity: ${f.severity}`, `Status: ${f.status}`].join("\n");
+          return [
+            `    <node unique_id="${uid}" master_id="0" name="${xmlEscape(`[${sev}] ${f.title}`)}" prog_lang="custom-colors" tags="findings" readonly="1" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="0" foreground="${fg}" ts_creation="${stampSec}" ts_lastsave="${stampSec}">`,
+            `      <rich_text>${xmlEscape(body)}</rich_text>`,
+            `    </node>`,
+          ].join("\n");
+        })
+        .join("\n");
+      topBlocks.push(
+        [
+          `  <node unique_id="${findUid}" master_id="0" name="${xmlEscape(`Findings (${findings.length})`)}" prog_lang="custom-colors" tags="findings" readonly="1" nosearch_me="0" nosearch_ch="0" custom_icon_id="0" is_bold="1" foreground="#ef4444" ts_creation="${stampSec}" ts_lastsave="${stampSec}">`,
+          `    <rich_text>${xmlEscape(`Recorded findings: ${findings.length}`)}</rich_text>`,
+          findingNodes,
+          `  </node>`,
+        ].join("\n"),
+      );
+    }
+
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<cherrytree>\n  <bookmarks list=""/>\n${topBlocks.join("\n")}\n</cherrytree>\n`;
   }
 
   private transition(

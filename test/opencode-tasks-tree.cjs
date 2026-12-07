@@ -831,6 +831,91 @@ module.exports = async ({ assert, jiti }) => {
         unisolatedCap.observations.some((o) => o.id === beforeM3Obs.id),
         "negative control: non-isolated capsule preserves session observations",
       );
+
+      // Selective asset promotion (keys/types/limit) + enriched CherryTree (.ctd & .md) with Asset inventory & Findings
+      await new Promise((r) => setTimeout(r, 15));
+      const engSelective = path.join(workspace, "eng-selective");
+      fs.mkdirSync(engSelective, { recursive: true });
+      const sesSel = "ses_selective_funnel";
+      const ctxSel = { ...context, sessionID: sesSel };
+      store.upsertSession({
+        id: sesSel,
+        scope,
+        cwd: workspace,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      });
+      const selMission = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Selective Funnel Audit",
+          boundaries: "api.bank.test & services",
+          root: engSelective,
+        }, ctxSel)).content,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      const selObs = store.recordObservation({
+        id: "obs-sel-funnel-1",
+        sessionId: sesSel,
+        scope,
+        tool: "shell",
+        input: {},
+        output: "discovered api.bank.test, static-parked.bank.test, ssh:22",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.upsertEntity(scope, { type: "host", key: "api.bank.test", observationIds: [selObs.id] });
+      platform.upsertEntity(scope, { type: "host", key: "static-parked.bank.test", observationIds: [selObs.id] });
+      platform.upsertEntity(scope, { type: "url", key: "https://api.bank.test/v1/orders", observationIds: [selObs.id] });
+      platform.upsertEntity(scope, { type: "service", key: "ssh:22", observationIds: [selObs.id] });
+
+      const selByKeys = JSON.parse(
+        (await tool.execute({
+          action: "assets",
+          keys: ["api.bank.test", "url:https://api.bank.test/v1/orders"],
+        }, ctxSel)).content,
+      );
+      assert.equal(selByKeys.assets, 2, "keys filter promotes only matching triaged assets");
+      assert.ok(selByKeys.inventoryTotal >= 4, "inventoryTotal reports full mission asset count");
+      const selTitles1 = tasks.list(scope, selMission.id).map((t) => t.title);
+      assert.ok(selTitles1.includes("host:api.bank.test"));
+      assert.ok(selTitles1.includes("url:https://api.bank.test/v1/orders"));
+      assert.ok(!selTitles1.includes("host:static-parked.bank.test"), "parked host is omitted from task tree");
+      assert.ok(!selTitles1.includes("service:ssh:22"), "unselected service is omitted by keys filter");
+
+      const selByType = JSON.parse(
+        (await tool.execute({ action: "assets", types: ["service"], limit: 1 }, ctxSel)).content,
+      );
+      assert.equal(selByType.assets, 1, "types+limit promotes selected entity type");
+      assert.ok(tasks.list(scope, selMission.id).some((t) => t.title === "service:ssh:22"));
+      assert.ok(!tasks.list(scope, selMission.id).some((t) => t.title === "host:static-parked.bank.test"));
+
+      await assert.rejects(
+        () => tool.execute({ action: "assets", types: ["not-a-type"] }, ctxSel),
+        /Invalid asset types/,
+        "negative control: invalid types filter is refused",
+      );
+
+      platform.createFinding(scope, {
+        missionId: selMission.id,
+        title: "Unauthenticated orders endpoint exposure",
+        severity: "high",
+        description: "Orders API returns sensitive items without auth.",
+        limitations: "Lab fixture only.",
+        evidence: [selObs.id],
+        sources: [],
+        checks: [{ purpose: "reproduction", observationId: selObs.id, contains: "discovered api.bank.test" }],
+      });
+      const selExport = JSON.parse((await tool.execute({ action: "export" }, ctxSel)).content);
+      const selCtd = fs.readFileSync(selExport.cherrytree, "utf8");
+      const selMd = fs.readFileSync(selExport.path, "utf8");
+      assert.match(selCtd, /Asset inventory \(4\)/, "CherryTree XML includes full mission asset inventory branch");
+      assert.match(selCtd, /static-parked\.bank\.test/, "CherryTree inventory preserves unpromoted raw assets");
+      assert.match(selCtd, /Findings \(1\)/, "CherryTree XML includes mission findings branch");
+      assert.match(selCtd, /\[HIGH\] Unauthenticated orders endpoint exposure/, "CherryTree findings branch lists severity and title");
+      assert.ok(!selCtd.includes("subagent-new.test"), "negative control: CherryTree inventory stays isolated from prior missions");
+      assert.match(selMd, /## Asset inventory \(4\)/, "couverture.md includes asset inventory section");
+      assert.match(selMd, /## Findings \(1\)/, "couverture.md includes findings section");
     } finally {
       if (typeof unload === "function") unload();
     }

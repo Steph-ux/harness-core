@@ -9,6 +9,78 @@ import * as path from "node:path";
 import { assertPlainPath, atomicWrite } from "../src/util";
 
 const LEDGER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
+const ASSET_ENTITY_TYPES = [
+  "host",
+  "domain",
+  "ip",
+  "url",
+  "service",
+  "technology",
+  "certificate",
+  "account",
+  "repo",
+  "org",
+  "person",
+] as const;
+
+function collectMissionEntities(
+  s: { platform?: any; knowledge?: any },
+  scope: string,
+  mission: any,
+  sessionID?: string,
+  selectedTypes?: readonly string[],
+): any[] {
+  if (typeof s.platform?.entities !== "function") return [];
+  const typesToQuery = selectedTypes?.length ? selectedTypes : ASSET_ENTITY_TYPES;
+  const missionStart = mission?.createdAt ? Date.parse(mission.createdAt) : NaN;
+  const isolated = Boolean(
+    mission &&
+      typeof s.platform?.hasPriorMissions === "function" &&
+      s.platform.hasPriorMissions(scope, mission.id),
+  );
+  const sessionObsIds = new Set<string>();
+  if (
+    mission &&
+    typeof sessionID === "string" &&
+    sessionID.trim() &&
+    typeof s.knowledge?.observationsForSession === "function"
+  ) {
+    try {
+      for (const obs of s.knowledge.observationsForSession(sessionID, scope, 200)) {
+        if (isolated && Number.isFinite(missionStart)) {
+          const ts = Date.parse(String(obs?.timestamp ?? ""));
+          if (!Number.isFinite(ts) || ts < missionStart) continue;
+        }
+        if (typeof obs?.id === "string") sessionObsIds.add(obs.id);
+      }
+    } catch {
+      /* Calling session may have no observations recorded yet. */
+    }
+  }
+  const seen = new Set<string>();
+  const out: any[] = [];
+  for (const type of typesToQuery) {
+    for (const asset of s.platform.entities(scope, { type, limit: 200 })) {
+      if (mission) {
+        const updatedAt = Date.parse(String(asset.updated ?? ""));
+        const fromMissionTime =
+          Number.isFinite(missionStart) &&
+          Number.isFinite(updatedAt) &&
+          updatedAt >= missionStart;
+        const fromCallingSession =
+          Array.isArray(asset.observationIds) &&
+          asset.observationIds.some((id: string) => sessionObsIds.has(id));
+        const unisolatedExport = !isolated && !sessionID;
+        if (!fromMissionTime && !fromCallingSession && !unisolatedExport) continue;
+      }
+      const idKey = `${asset.type}:${asset.key}`.slice(0, 200);
+      if (seen.has(idKey)) continue;
+      seen.add(idKey);
+      out.push(asset);
+    }
+  }
+  return out;
+}
 
 function assertOptionalLedgerId(value: unknown, kind: string): void {
   if (value === undefined) return;
@@ -17,7 +89,7 @@ function assertOptionalLedgerId(value: unknown, kind: string): void {
 }
 
 export function exportCoverageMaps(
-  s: { platform: any; taskStore: any },
+  s: { platform: any; taskStore: any; knowledge?: any },
   scope: string,
   mission: any,
 ): { path: string; cherrytree: string } {
@@ -27,17 +99,33 @@ export function exportCoverageMaps(
       "An engagement root is required to write the coverage map",
     );
   assertPlainPath(root);
+  let assets: any[] = [];
+  let findings: any[] = [];
+  try {
+    assets = collectMissionEntities(s, scope, mission);
+  } catch {
+    assets = [];
+  }
+  try {
+    findings =
+      mission && typeof s.platform?.findings === "function"
+        ? s.platform.findings(scope, mission.id)
+        : [];
+  } catch {
+    findings = [];
+  }
+  const extras = { assets, findings };
   const mdFile = path.join(root, "couverture.md");
   assertPlainPath(mdFile);
   atomicWrite(
     mdFile,
-    s.taskStore.markdown(scope, mission?.id, mission?.title),
+    s.taskStore.markdown(scope, mission?.id, mission?.title, extras),
   );
   const ctdFile = path.join(root, "couverture.ctd");
   assertPlainPath(ctdFile);
   atomicWrite(
     ctdFile,
-    s.taskStore.cherryTreeXml(scope, mission?.id, mission?.title),
+    s.taskStore.cherryTreeXml(scope, mission?.id, mission?.title, extras),
   );
   return { path: mdFile, cherrytree: ctdFile };
 }
@@ -118,7 +206,7 @@ export function addLedgerTools(editor: any, s: any) {
   editor.add({
     name: "cyber_tasks",
     description:
-      "Maintain the mission-isolated hierarchical engagement task tree (CherryTree-style coverage map auto-synced to couverture.md and couverture.ctd). Build the tree organically from real discovered targets using action=add (+ parent) and action=assets (from discovered entities), read with tree/markdown, advance tasks with start, complete only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md + couverture.ctd. action=coverage optionally seeds a generic checklist template when requested.",
+      "Maintain the mission-isolated hierarchical engagement task tree (CherryTree-style coverage map auto-synced to couverture.md and couverture.ctd alongside mission Asset inventory and Findings). Keep high-volume discoveries in cyber_entity, triage into live high-value surfaces, and promote only those selected targets into cyber_tasks via action=assets (with optional keys/types/limit) or action=add (+ parent attack-class subtasks). Advance tasks with start, complete only against successful observation ids (cyber_memory recent), block with a reason, and export couverture.md + couverture.ctd.",
     input: {
       type: "object",
       properties: {
@@ -166,6 +254,25 @@ export function addLedgerTools(editor: any, s: any) {
           type: "string",
           description: "The parent task, for add: a sub-step of a larger one.",
         },
+        types: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional entity types to promote for action=assets (e.g. host, url, service, technology, repo, account).",
+        },
+        keys: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional triaged asset keys or type:key selectors to promote for action=assets so raw high-volume inventories stay in cyber_entity/CherryTree without flooding cyber_tasks.",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          description:
+            "Maximum number of asset branches to plant for action=assets (default 50).",
+        },
       },
       required: ["action"],
       additionalProperties: false,
@@ -206,73 +313,57 @@ export function addLedgerTools(editor: any, s: any) {
         };
       }
       if (action === "assets") {
+        let selectedTypes: string[] | undefined;
+        if (input.types !== undefined) {
+          if (!Array.isArray(input.types))
+            throw new Error("Invalid asset types");
+          const valid: string[] = input.types
+            .map((t: unknown) => String(t ?? "").trim().toLowerCase())
+            .filter((t: string) =>
+              (ASSET_ENTITY_TYPES as readonly string[]).includes(t),
+            );
+          if (input.types.length > 0 && valid.length === 0)
+            throw new Error("Invalid asset types");
+          if (valid.length > 0) selectedTypes = [...new Set<string>(valid)];
+        }
+        let keyFilter: Set<string> | undefined;
+        if (input.keys !== undefined) {
+          if (!Array.isArray(input.keys)) throw new Error("Invalid asset keys");
+          const cleaned = input.keys
+            .map((k: unknown) => String(k ?? "").trim().toLowerCase())
+            .filter(Boolean);
+          if (cleaned.length > 0) keyFilter = new Set(cleaned);
+        }
+        const maxAssets =
+          input.limit !== undefined
+            ? Math.min(50, Math.max(1, Math.floor(Number(input.limit) || 50)))
+            : 50;
         const existing = new Set(
           s.taskStore.list(scope, missionId).map((entry: any) => entry.title),
         );
-        const missionStart = mission?.createdAt
-          ? Date.parse(mission.createdAt)
-          : NaN;
-        const isolated = Boolean(
-          mission &&
-            typeof s.platform?.hasPriorMissions === "function" &&
-            s.platform.hasPriorMissions(scope, mission.id),
+        const inventory = collectMissionEntities(
+          s,
+          scope,
+          mission,
+          context?.sessionID,
         );
-        const sessionObsIds = new Set<string>();
-        if (
-          mission &&
-          typeof context?.sessionID === "string" &&
-          context.sessionID.trim() &&
-          typeof s.knowledge?.observationsForSession === "function"
-        ) {
-          try {
-            for (const obs of s.knowledge.observationsForSession(
-              context.sessionID,
-              scope,
-              200,
-            )) {
-              if (isolated && Number.isFinite(missionStart)) {
-                const ts = Date.parse(String(obs?.timestamp ?? ""));
-                if (!Number.isFinite(ts) || ts < missionStart) continue;
-              }
-              if (typeof obs?.id === "string") sessionObsIds.add(obs.id);
-            }
-          } catch {
-            /* Calling session may have no observations recorded yet. */
-          }
-        }
+        const pool = selectedTypes
+          ? inventory.filter((a: any) => selectedTypes!.includes(a.type))
+          : inventory;
         const seen = new Set<string>();
-        const assets = [
-          "host",
-          "domain",
-          "ip",
-          "url",
-          "service",
-          "technology",
-          "certificate",
-          "account",
-          "repo",
-          "org",
-          "person",
-        ]
-          .flatMap((type) => s.platform.entities(scope, { type, limit: 100 }))
+        const assets = pool
           .filter((asset: any) => {
-            if (mission) {
-              const updatedAt = Date.parse(String(asset.updated ?? ""));
-              const fromMissionTime =
-                Number.isFinite(missionStart) &&
-                Number.isFinite(updatedAt) &&
-                updatedAt >= missionStart;
-              const fromCallingSession =
-                Array.isArray(asset.observationIds) &&
-                asset.observationIds.some((id: string) => sessionObsIds.has(id));
-              if (!fromMissionTime && !fromCallingSession) return false;
-            }
             const title = `${asset.type}:${asset.key}`.slice(0, 200);
+            if (keyFilter) {
+              const bare = String(asset.key ?? "").trim().toLowerCase();
+              if (!keyFilter.has(bare) && !keyFilter.has(title.toLowerCase()))
+                return false;
+            }
             if (existing.has(title) || seen.has(title)) return false;
             seen.add(title);
             return true;
           })
-          .slice(0, 50);
+          .slice(0, maxAssets);
         const created: string[] = [];
         for (const asset of assets) {
           const title = `${asset.type}:${asset.key}`.slice(0, 200);
@@ -289,7 +380,11 @@ export function addLedgerTools(editor: any, s: any) {
         }
         if (created.length) autoSyncCoverage(s, scope, mission);
         return {
-          content: JSON.stringify({ assets: assets.length, created }),
+          content: JSON.stringify({
+            assets: assets.length,
+            created,
+            inventoryTotal: inventory.length,
+          }),
         };
       }
       if (action === "coverage") {
