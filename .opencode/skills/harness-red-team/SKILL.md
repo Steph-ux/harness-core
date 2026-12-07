@@ -71,31 +71,31 @@ One artifact at a time. Second artifact before teardown = stop.
 Foothold canary:
 
 ```
-cyber_process argv=["ssh","<user>@<host>","echo","CANARY-$(date +%s)",">>","<evidence-dir>/foothold.txt"]
+cyber_process argv=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10","<user>@<host>","printf 'CANARY-%s\\n' \"$(date +%s)\" >> <evidence-dir>/foothold.txt"]
 ```
 
 Persistence — scheduled task (one mechanism):
 
 ```
-cyber_process argv=["ssh","<user>@<host>","systemctl","--user","enable","canary-beacon.timer"]
+cyber_process argv=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10","<user>@<host>","systemctl","--user","enable","canary-beacon.timer"]
 ```
 
 Removal — before deploy:
 
 ```
-cyber_process argv=["ssh","<user>@<host>","systemctl","--user","disable","--now","canary-beacon.timer"]
+cyber_process argv=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10","<user>@<host>","systemctl","--user","disable","--now","canary-beacon.timer"]
 ```
 
 Presence check:
 
 ```
-cyber_process argv=["ssh","<user>@<host>","systemctl","--user","is-enabled","canary-beacon.timer"]
+cyber_process argv=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10","<user>@<host>","systemctl","--user","is-enabled","canary-beacon.timer"]
 ```
 
-C2 beacon — Sliver example:
+C2 beacon — Sliver status check (generate implants only inside the authorized operator Sliver session/gRPC, not via a CLI subcommand):
 
 ```
-cyber_process argv=["sliver-client","generate","--mtls","<c2-host>:8888","--os","linux","--arch","amd64","--save","<evidence-dir>/beacon"]
+cyber_process argv=["sliver-client","version"]
 ```
 
 Exfiltration — canary file hash at destination:
@@ -107,7 +107,7 @@ cyber_process argv=["curl","-sS","-D","-","https://<approved-dest>/canary-UNIQUE
 Telemetry query (baseline and post-evasion):
 
 ```
-cyber_process argv=["ssh","<user>@<host>","journalctl","--user","-u","canary-beacon","-n","20","--no-pager"]
+cyber_process argv=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10","<user>@<host>","journalctl","--user","-u","canary-beacon","-n","20","--no-pager"]
 ```
 
 Detection twin → `harness-detection` using preserved synthetic artifacts.

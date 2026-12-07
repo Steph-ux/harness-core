@@ -33,7 +33,8 @@ Only resolved names advance. Unresolved stays candidate.
 
 ```
 cyber_process argv=["httpx","-l","<evidence-dir>/candidates.txt","-tls-probe","-cname","-tech-detect","-json","-o","<evidence-dir>/httpx.json"]
-cyber_process argv=["tlsx","-l","<evidence-dir>/httpx.json","-o","<evidence-dir>/tlsx.json"]
+cyber_process argv=["python3","-c","import json,sys;items=[json.loads(l) for l in open(sys.argv[1]) if l.strip()];open(sys.argv[2],'w').write('\\n'.join(i['url'] for i in items if i.get('url')))","<evidence-dir>/httpx.json","<evidence-dir>/live-urls.txt"]
+cyber_process argv=["tlsx","-l","<evidence-dir>/live-urls.txt","-json","-o","<evidence-dir>/tlsx.json"]
 ```
 Any attributable HTTP response, including 401/403/404, supports HTTP liveness.
 Certificate validity is a separate property; invalid TLS does not mean the host is down.
@@ -48,8 +49,7 @@ cyber_process argv=["gau","--threads","5","<apex>"]
 ### E — Crawl and params (live hosts in scope only)
 
 ```
-cyber_process argv=["katana","-u","https://<live-host>","-jc","-o","<evidence-dir>/katana.txt"]
-cyber_process argv=["hakrawler","-url","https://<live-host>","-depth","2"]
+cyber_process argv=["katana","-u","https://<live-host>","-jc","-d","2","-o","<evidence-dir>/katana.txt"]
 cyber_process argv=["paramspider","-d","<apex>"]
 cyber_process argv=["arjun","--url","https://<live-host>/","--passive","-oT","<evidence-dir>/arjun.txt"]
 ```
@@ -58,12 +58,13 @@ Normalize → `endpoints.json` (`method + path template + host + params`).
 ### F — Deep source + vuln scan (on the same evidence)
 
 ```
-cyber_process argv=["nuclei","-l","<evidence-dir>/httpx.json","-t","~/nuclei-templates/http/cves/","-o","<evidence-dir>/nuclei-cves.json"]
-cyber_process argv=["nuclei","-l","<evidence-dir>/httpx.json","-o","<evidence-dir>/nuclei.json"]
+cyber_process argv=["nuclei","-l","<evidence-dir>/live-urls.txt","-tags","cve","-o","<evidence-dir>/nuclei-cves.json"]
+cyber_process argv=["nuclei","-l","<evidence-dir>/live-urls.txt","-o","<evidence-dir>/nuclei.json"]
+cyber_process argv=["fingerprintx","-l","<evidence-dir>/candidates.txt","--json","-o","<evidence-dir>/fingerprintx.json"]
 cyber_process argv=["gitleaks","detect","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
 cyber_process argv=["trivy","fs","<evidence-dir>","--format","json","--output","<evidence-dir>/trivy.json","--quiet"]
 ```
-Every hit is a candidate. Needs `harness-vuln-triage` / `harness-secret-scan` / `harness-source-deep` before a finding.
+High-value non-HTTP/CMS exposure follow-up (one bounded read + negative control, never blind spray): Redis/MongoDB/Elasticsearch/Docker/Kubelet/etcd (verify unauthenticated vs authenticated twin), Jenkins/Spring Boot Actuator (`/actuator/env`, `/heapdump` denied vs `/health`), AEM Dispatcher/QueryBuilder, WordPress (`wpscan --url <url> --enumerate vp,vt,u`), NFS/SNMP (`rpcinfo`, `snmpwalk`), and RDP (`ardpscan`). Every hit is a candidate. Needs `harness-vuln-triage` / `harness-secret-scan` / `harness-source-deep` before a finding.
 
 ### G — Ledger
 One observation per tool + one per parsed list. `cyber_source` ingest `candidates.txt`, `dnsx.json`, `httpx.json`, `endpoints.json`, `taint-inventory.json`. Ledger assets = only in-scope names/URLs/endpoints with observation ids. `cyber_capture` for any visual proof (e.g. `httpx` tech stack page).

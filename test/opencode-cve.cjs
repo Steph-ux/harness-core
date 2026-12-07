@@ -370,6 +370,53 @@ module.exports = async ({ assert, jiti }) => {
     );
     assert.equal(cpeRes.results[1].severity, "CVSS:3.0 5.3 MEDIUM");
 
+    // 2b. NVD references extraction: prioritized, deduplicated, capped at 5, non-HTTP rejected.
+    nvdFetch.mock.mockImplementation(async () =>
+      new Response(
+        JSON.stringify({
+          vulnerabilities: [
+            {
+              cve: {
+                id: "CVE-2024-9999",
+                descriptions: [{ lang: "en", value: "Sample RCE flaw" }],
+                metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL" } }] },
+                references: [
+                  { url: "javascript:alert(1)", tags: ["Exploit"] },
+                  { url: "file:///etc/passwd", tags: ["Third Party Advisory"] },
+                  { url: "https://other.example/misc-1", tags: [] },
+                  { url: "https://other.example/misc-2", tags: [] },
+                  { url: "https://poc.example/exploit-1", tags: ["Exploit"] },
+                  { url: "https://vendor.example/advisory", tags: ["Vendor Advisory"] },
+                  { url: "https://vendor.example/patch", tags: ["Patch"] },
+                  { url: "https://vendor.example/advisory", tags: ["Vendor Advisory"] },
+                  { url: "https://thirdparty.example/writeup", tags: ["Third Party Advisory"] },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const refsRes = await queryNvd("sample");
+    assert.deepEqual(
+      refsRes.results[0].references,
+      [
+        "https://poc.example/exploit-1",
+        "https://vendor.example/advisory",
+        "https://vendor.example/patch",
+        "https://thirdparty.example/writeup",
+        "https://other.example/misc-1",
+      ],
+      "queryNvd preserves prioritized, deduplicated HTTP(S) references bounded to top 5",
+    );
+    const { extractNvdReferences } = jiti(path.join(CORE, "src", "cve-sources.ts"));
+    assert.deepEqual(
+      extractNvdReferences({ cve: { id: "CVE-0", references: [{ url: "ftp://bad" }, { url: "" }] } }),
+      [],
+      "negative control: non-HTTP(S) and empty reference URLs are rejected",
+    );
+
     // 3. Version fallback + CPE range & summary matching + sorting
     seenUrls.length = 0;
     nvdFetch.mock.mockImplementation(async (url) => {

@@ -68,7 +68,7 @@ cyber_process argv=["sha256sum","<evidence-dir>/endpoints.json"]
 Verify semgrep evidence exists:
 
 ```
-cyber_process argv=["ls","-la","<evidence-dir>/semgrep-*.json"]
+cyber_process argv=["find","<evidence-dir>","-maxdepth","1","-name","semgrep-*.json","-ls"]
 ```
 
 Leakage scan on the proposed lesson text:

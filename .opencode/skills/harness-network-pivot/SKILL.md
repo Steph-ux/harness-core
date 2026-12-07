@@ -23,7 +23,7 @@ Approved segment only:
 
 ```
 cyber_process argv=["naabu","-host","<segment-or-host>","-top-ports","1000","-o","<evidence-dir>/naabu.txt"]
-cyber_process argv=["nmap","-sV","--top-ports","1000","<approved-host>","-oN","<evidence-dir>/nmap.txt"]
+cyber_process argv=["nmap","-sT","-Pn","-sV","--top-ports","1000","<approved-host>","-oN","<evidence-dir>/nmap.txt"]
 ```
 
 Passive first (`bbot -rf passive`) when possible. No `-p-` of a whole customer 10/8.
@@ -46,7 +46,7 @@ Source + destination observations. Candidate until `harness-vuln-triage`. Deskto
 
 ### Hop budget
 
-One hop per pass. A second hop is a new method load with a new foothold name. SOCKS/`proxychains` only if the jump host is the approved foothold. Internet-wide `naabu` is a method violation.
+One hop per pass. A second hop is a new method load with a new foothold name. SOCKS/`proxychains4` (`chisel`, `ligolo-ng`) or `ssh-mcp` (`ssh_exec`, `ssh_tunnel`) only if the jump host is the approved foothold. Windows authorized lateral checks (`evil-winrm`, `impacket-wmiexec`, `impacket-psexec`, `impacket-secretsdump`) strictly require explicit scope authorization and a denied-host control. Internet-wide `naabu` is a method violation.
 
 ### Stop
 
@@ -62,7 +62,7 @@ Unexpected VLAN, credential prompt for a non-test identity, unnamed host, or a t
 | SSH | BatchMode fail | test key |
 
 ```
-cyber_process argv=["nmap","-sV","--top-ports","1000","<approved-host>","-oN","<evidence-dir>/nmap.txt"]
+cyber_process argv=["nmap","-sT","-Pn","-sV","--top-ports","1000","<approved-host>","-oN","<evidence-dir>/nmap.txt"]
 cyber_process argv=["curl","-sS","-D","-","http://<approved-host>/"]
 ```
 

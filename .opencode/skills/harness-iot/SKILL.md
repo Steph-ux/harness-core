@@ -27,7 +27,7 @@ Completion: SHA256 is in evidence. If the file is not firmware (HTML, empty), st
 ### 2. Unpack read-only
 
 ```
-cyber_process argv=["binwalk","-e","-M","<firmware.bin>"]
+cyber_process argv=["binwalk","-e","-M","-C","<evidence-dir>/extracted","<firmware.bin>"]
 ```
 
 Inventory file types: squashfs, kernel, web root, certs, `passwd`, keys. Do not flash. Do not emulate to get a shell unless that sandbox is named in scope as a **separate** method.
@@ -65,7 +65,7 @@ Hardcoded key in firmware: the finding is the **key material in the image**, not
 
 ```
 cyber_process argv=["sha256sum","<firmware.bin>"]
-cyber_process argv=["binwalk","-e","-M","<firmware.bin>"]
+cyber_process argv=["binwalk","-e","-M","-C","<evidence-dir>/extracted","<firmware.bin>"]
 cyber_process argv=["nmap","-sV","-Pn","-p","<port>","<approved-host>"]
 ```
 

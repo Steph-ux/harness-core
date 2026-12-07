@@ -88,6 +88,12 @@ cyber_process argv=["ldapsearch","-x","-H","ldaps://<dc>","-D","<identity>","-y"
 
 BloodHound `-c All` only if PATH and scope allow. Kerberoast/AS-REP: one request, hash only, cracking out unless approved.
 
+### ADCS, Relay, ACLs & SYSVOL/LAPS (authorized scope)
+
+- **ADCS (ESC1–ESC16)**: run `certipy-ad` (`certipy find -vulnerable`) against an approved DC with a hardened template as negative control.
+- **SMB Signing & Relay Surface**: check SMB/LDAP signing and WebClient/ADCS HTTP endpoints via `nxc`/`netexec` (`--gen-relay-list`), `coercer` / `mitm6` surface checks (read-only audit unless relay is explicitly authorized), and `impacket-ntlmrelayx` only in an approved lab/scope with signed-target refusal control.
+- **ACLs, Delegation & DB**: audit RBCD, Shadow Credentials, and write ACL edges via `bloodyad` / `bloodhound-python` / `impacket-rbcd`; inspect `impacket-mssqlclient` linked-server trust and read-only SYSVOL/LAPS/gMSA ACL boundaries with an unprivileged-user denial control.
+
 ### Stop
 
 Spray, Add-ADGroupMember, GPO edit, DCSync unless named, tickets for non-test accounts.

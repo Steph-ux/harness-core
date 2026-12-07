@@ -119,4 +119,37 @@ module.exports = async ({ assert, jiti }) => {
       fs.rmSync(tmpBin, { recursive: true, force: true });
     }
   }
+
+  // Lot C regressions: expanded offensive tool catalog, AD/Pivot/Mobile/OOB binaries & synonym notes
+  for (const [toolName, expectedMethod] of [
+    ["interactsh-client", "go"],
+    ["kerbrute", "go"],
+    ["chisel", "go"],
+    ["crane", "go"],
+    ["ligolo-ng", "go"],
+    ["certipy-ad", "pipx"],
+    ["bloodyad", "pipx"],
+    ["coercer", "pipx"],
+    ["mitm6", "pipx"],
+    ["bloodhound-python", "pipx"],
+    ["jwt_tool", "pipx"],
+    ["graphql-cop", "pipx"],
+    ["frida-tools", "pipx"],
+    ["objection", "pipx"],
+    ["evil-winrm", "apt"],
+    ["proxychains4", "apt"],
+    ["socat", "apt"],
+    ["jadx", "apt"],
+    ["apktool", "apt"],
+    ["hcxdumptool", "apt"],
+    ["kiterunner", "apt"],
+    ["krbrelayx", "apt"],
+  ]) {
+    const entry = lookupInstall(toolName);
+    assert.ok(entry, `${toolName} is in the installable catalog`);
+    assert.equal(entry.method, expectedMethod, `${toolName} uses ${expectedMethod}`);
+  }
+  assert.ok(lookupInstall("netexec")?.binaries?.includes("nxc"), "netexec resolves nxc alias binary");
+  assert.ok(lookupInstall("impacket")?.binaries?.includes("impacket-ntlmrelayx"), "impacket declares impacket-ntlmrelayx");
+  assert.match(TOOL_NOTES.certipy ?? "", /ESC1-ESC16/, "TOOL_NOTES.certipy covers ESC1-ESC16");
 };

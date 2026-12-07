@@ -143,4 +143,20 @@ module.exports = async ({ assert, jiti }) => {
       `${skill} documents Burp MCP workflow`,
     );
   }
+
+  // Lot C regressions: broken CLI argv patterns remain fixed across bundled skills.
+  for (const [skill, forbidden, reason] of [
+    ["harness-mobile-pentest", /--no-pause/, "frida removes removed --no-pause flag"],
+    ["harness-mobile-pentest", /argv=\["objection","--gadget","<pkg>","explore"\]/, "objection uses non-interactive -s command"],
+    ["harness-attack-surface", /~\/nuclei-templates/, "nuclei argv does not use unexpanded ~"],
+    ["harness-attack-surface", /"-l","<evidence-dir>\/httpx\.json"/, "tlsx/nuclei consume extracted URL list, not httpx JSON"],
+    ["harness-attack-surface", /"hakrawler","-url"/, "crawling avoids broken hakrawler -url flag"],
+    ["harness-red-team", /"sliver-client","generate"/, "sliver-client does not pass non-existent generate CLI subcommand"],
+    ["harness-learned-0day", /"ls","-la","<evidence-dir>\/semgrep-\*\.json"/, "uses find rather than unexpanded glob in ls argv"],
+    ["harness-wireless", /"zbdump","-f","15","-c","zigbee_capture\.pcap","-w"/, "zbdump passes pcap filename to -w"],
+    ["harness-ghidra", /"support\/analyzeHeadless"/, "ghidra uses portable analyzeHeadless"],
+  ]) {
+    const body = read(skill) ?? "";
+    assert.doesNotMatch(body, forbidden, `${skill}: ${reason}`);
+  }
 };

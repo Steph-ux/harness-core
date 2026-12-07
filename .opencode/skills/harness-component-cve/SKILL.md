@@ -99,6 +99,7 @@ A patched miss supports remediation; novelty needs a separate prior-art/advisory
 | Request times out without a process crash | process log and exit state | timeout, not confirmed crash |
 
 Check that authentication, parser and feature prerequisites match the actual deployed component.
+Check vendor/distro security backports (RPM/DEB changelog or behavioral differential) rather than assuming a banner string alone implies vulnerability; inspect NVD `references` returned by `cyber_cve` for vendor advisories and upstream patches, and document WAF responses separately from application acceptance.
 Record both original-value and fixed-build controls; neither replaces a fresh reproduction.
 Use offline or approved cached semgrep rules when the lab is network-isolated.
 Attach source location, root cause, minimal patch and affected-version limits.

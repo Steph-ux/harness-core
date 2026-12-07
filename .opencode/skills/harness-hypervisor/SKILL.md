@@ -28,7 +28,7 @@ or vendor `vmware -v` if present. Missing → `not-tested`.
 VSock, 9p, virtio-serial, VMCI, shared folder — **one** named interface from the lab inventory. Quote the device path the guest sees.
 
 ```
-cyber_process argv=["ls","-l","/dev/vhost-vsock"]
+cyber_process argv=["ls","-l","/dev/vsock"]
 ```
 
 ### 3. One benign probe
@@ -51,14 +51,14 @@ Escape needs host-side evidence plus the guest command observation. A host panic
 
 | Interface | Guest path | Benign probe |
 |---|---|---|
-| VSock | /dev/vhost-vsock | connect approved host port |
+| VSock | /dev/vsock | connect approved host port |
 | 9p / shared folder | mount list | ls one named share |
 | virtio-serial | /dev/vport* | write canary, read back |
 | VMCI | vmci device | query only |
 
 ```
 cyber_process argv=["virsh","version"]
-cyber_process argv=["ls","-l","/dev/vhost-vsock"]
+cyber_process argv=["ls","-l","/dev/vsock"]
 ```
 
 Missing tool → `not-tested`. Host panic: hash dump, restore snapshot, stop. Nested container issues are `harness-container`, not escape.

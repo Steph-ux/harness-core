@@ -18,7 +18,7 @@ Every command goes through `cyber_process` with `argv`. Do not build a shell str
 ```
 cyber_process argv=["sha256sum","<binary>"]
 cyber_process argv=["file","<binary>"]
-cyber_process argv=["support/analyzeHeadless","<project>","<name>","-import","<binary>","-analysisTimeoutPerFile","300"]
+cyber_process argv=["analyzeHeadless","<project>","<name>","-import","<binary>","-analysisTimeoutPerFile","300"]
 ```
 
 Positive control: program info (name, image base, SHA256). Wrong hash → stop.
@@ -40,7 +40,7 @@ Quote every `0x...` the tool returned. No address = hypothesis. Absence of needl
 
 ### 4. Decompile the cited address
 
-`decompile` / `disassemble` at `0x...`. A string is not a sink. Confirm xrefs to `system` / `exec` / `strcpy` / `recv` / `connect` / crypto APIs. Function names in the decompiler are hypotheses until the address is returned.
+`decompile` / `disassemble` at `0x...` (or `ghidra_decompile_function` / `rea_open_binary` via MCP). A string is not a sink. Confirm xrefs to `system` / `exec` / `strcpy` / `recv` / `connect` / crypto APIs. Function names in the decompiler are hypotheses until the address is returned.
 
 ### 5. Negative control
 
@@ -63,7 +63,7 @@ A **known-benign** function in the same binary (string compare, init) must not s
 
 ```
 cyber_process argv=["sha256sum","<binary>"]
-cyber_process argv=["support/analyzeHeadless","<project>","<name>","-import","<binary>","-analysisTimeoutPerFile","300"]
+cyber_process argv=["analyzeHeadless","<project>","<name>","-import","<binary>","-analysisTimeoutPerFile","300"]
 ```
 
 No address = hypothesis. Missing Ghidra → `not-tested`. Do not execute the sample.
