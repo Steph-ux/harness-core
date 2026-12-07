@@ -545,6 +545,20 @@ function hasExecutedPocToken(unwrapped: readonly string[]): boolean {
   return false;
 }
 
+function hasInfoOnlyPreFlag(unwrapped: readonly string[]): boolean {
+  if (!unwrapped.length) return false;
+  const base = (unwrapped[0].split(/[\\/]/).pop() ?? "").toLowerCase();
+  const vPrintsVersion = /^(?:node|nodejs|php)(?:\d+(?:\.\d+)?)?$/i.test(base);
+  for (let i = 1; i < unwrapped.length; i++) {
+    const tok = unwrapped[i];
+    if (tok === "--") break;
+    if (!tok.startsWith("-")) break;
+    if (/^(?:--version|--help|-h|-V|-\?)$/.test(tok)) return true;
+    if (vPrintsVersion && tok === "-v") return true;
+  }
+  return false;
+}
+
 function isCommandTokensPoc(rawTokens: readonly string[], depth = 0): boolean {
   if (depth > 4 || !rawTokens.length) return false;
   const unwrapped = unwrappedTokensFromInput({ argv: [...rawTokens] });
@@ -561,6 +575,7 @@ function isCommandTokensPoc(rawTokens: readonly string[], depth = 0): boolean {
     );
   }
   if (PASSIVE_SHELL_COMMANDS.has(base)) return false;
+  if (hasInfoOnlyPreFlag(unwrapped)) return false;
   if (SHELL_INTERPRETERS.has(base)) {
     const inner = extractShellInlineScript(unwrapped);
     if (inner !== null) {

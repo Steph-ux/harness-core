@@ -367,6 +367,12 @@ module.exports = async ({ assert, jiti }) => {
     { command: 'bash -c "builtin echo pocs/fake.py"' },
     { command: "exec echo pocs/fake.py" },
     { command: 'powershell -Command "Write-Host pocs/fake.py"' },
+    { command: "python3 --version pocs/fake.py" },
+    { command: "python3 -V pocs/fake.py" },
+    { command: "python3 --help pocs/fake.py" },
+    { command: "node -v pocs/fake.py" },
+    { command: "node --version pocs/fake.py" },
+    { command: "bash --version pocs/fake.py" },
   ]) {
     assert.equal(
       isPocEvidence(bypass, "ok", "shell"),
@@ -389,6 +395,8 @@ module.exports = async ({ assert, jiti }) => {
     { command: "node pocs/real.js -e foo" },
     { command: 'bash -ec "python3 pocs/real.py"' },
     { command: "python3 'pocs/my poc.py'" },
+    { command: "python3 pocs/real.py --help" },
+    { command: "python3 -v pocs/real.py" },
     { code: "bash -c \"eval 'python3 pocs/real.py'\"" },
   ]) {
     const payload = valid.code ? { command: valid.code } : valid;
