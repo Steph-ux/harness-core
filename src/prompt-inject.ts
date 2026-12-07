@@ -226,6 +226,15 @@ const PASSIVE_SHELL_COMMANDS = new Set([
   "xxd",
   "hexdump",
   "strings",
+  "write-host",
+  "write-output",
+  "get-content",
+  "set-content",
+  "out-file",
+  "select-string",
+  "get-childitem",
+  "get-item",
+  "test-path",
   ":",
   "false",
   "sleep",
@@ -417,6 +426,18 @@ function unwrappedTokensFromInput(input: unknown): string[] {
       }
       continue;
     }
+    if (base === "exec" || base === "command" || base === "builtin") {
+      i += 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) {
+        if (tokens[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (base === "exec" && tokens[i] === "-a") i += 2;
+        else i += 1;
+      }
+      continue;
+    }
     if (base === "nohup" || base === "time") {
       i += 1;
       continue;
@@ -529,6 +550,16 @@ function isCommandTokensPoc(rawTokens: readonly string[], depth = 0): boolean {
   const unwrapped = unwrappedTokensFromInput({ argv: [...rawTokens] });
   if (!unwrapped.length) return false;
   const base = (unwrapped[0].split(/[\\/]/).pop() ?? "").toLowerCase();
+  if (base === "eval") {
+    if (depth >= 4) return false;
+    let idx = 1;
+    if (unwrapped[idx] === "--") idx += 1;
+    const evalBody = unwrapped.slice(idx).join(" ").trim();
+    if (!evalBody) return false;
+    return splitShellSegments(evalBody).some((seg) =>
+      isCommandTokensPoc(tokenizeShellText(seg), depth + 1),
+    );
+  }
   if (PASSIVE_SHELL_COMMANDS.has(base)) return false;
   if (SHELL_INTERPRETERS.has(base)) {
     const inner = extractShellInlineScript(unwrapped);
@@ -622,8 +653,16 @@ export function isPocEvidence(
       isCommandTokensPoc(tokenizeShellText(seg), 0),
     );
   }
-  const sanitized = extracted.code.replace(/https?:\/\/[^\s"'<>|]+/gi, " ");
-  return POC_SCRIPT_RE.test(sanitized);
+  const sanitized = extracted.code
+    .replace(/https?:\/\/[^\s"'<>|]+/gi, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/(?:^|[\s;{}()])\/\/[^\r\n]*/g, " ");
+  return (
+    POC_SCRIPT_RE.test(sanitized) &&
+    /\b(?:cyber_process|spawn(?:Sync)?|exec(?:File)?(?:Sync)?|shell|bash|runCommand|run)\s*\(/i.test(
+      sanitized,
+    )
+  );
 }
 
 /**

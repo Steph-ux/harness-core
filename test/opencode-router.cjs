@@ -255,6 +255,25 @@ module.exports = async ({ assert, jiti }) => {
     /harness-web-deep/,
     "cyber_finding refuses SSRF+Ollama finding when harness-web-deep is not loaded",
   );
+  const trivialFindingRes = JSON.parse(
+    (
+      await tools.get("cyber_finding").execute(
+        {
+          action: "create",
+          missionId: mEnf.id,
+          title: "Trivial banner note on test staging",
+          severity: "low",
+          description: "Static welcome text observed.",
+          limitations: "Synthetic fixture check only.",
+          evidence: [obsEnf.id],
+          sources: [],
+          checks: [{ purpose: "reproduction", observationId: obsEnf.id, contains: "ssrf callback" }],
+        },
+        { sessionID: "ses_router_enf", agent: "build", messageID: "m2", id: "c2", signal: new AbortController().signal },
+      )
+    ).content,
+  );
+  assert.ok(trivialFindingRes.id, "positive control: cyber_finding create succeeds on trivial finding without enforced triggers");
   pStore.close();
   kStore.close();
   const onContext = hooks.get("context");

@@ -166,4 +166,43 @@ module.exports = async ({ assert, jiti }) => {
       `TOOL_NOTES covers installable tool ${entry.name}`,
     );
   }
+
+  // Audit #4 regressions: persistent <stateRoot>/tool-paths + 1-level cloned-repo discovery.
+  if (process.platform !== "win32") {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "harness-toolpaths-"));
+    const savedEnv = {
+      HARNESS_STATE_ROOT: process.env.HARNESS_STATE_ROOT,
+      HARNESS_TOOL_PATHS: process.env.HARNESS_TOOL_PATHS,
+      PATH: process.env.PATH,
+    };
+    try {
+      const repoRoot = path.join(tmpRoot, "github");
+      const toolSubdir = path.join(repoRoot, "custom_tool_repo");
+      const stateDir = path.join(tmpRoot, "state");
+      fs.mkdirSync(toolSubdir, { recursive: true });
+      fs.mkdirSync(stateDir, { recursive: true });
+      const binFile = path.join(toolSubdir, "cloned-custom-tool.py");
+      fs.writeFileSync(binFile, "#!/usr/bin/env python3\nprint('ok')\n", { mode: 0o755 });
+      fs.writeFileSync(path.join(stateDir, "tool-paths"), `${repoRoot}\n# comment\n`, { mode: 0o600 });
+      process.env.HARNESS_STATE_ROOT = stateDir;
+      delete process.env.HARNESS_TOOL_PATHS;
+      process.env.PATH = "/usr/bin:/bin";
+      assert.equal(
+        isPresent("cloned-custom-tool.py"),
+        true,
+        "isPresent locates 1-level cloned tool via <stateRoot>/tool-paths",
+      );
+      assert.equal(
+        isPresent("missing-custom-tool-999.py"),
+        false,
+        "negative control: absent cloned tool returns false",
+      );
+    } finally {
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }
 };

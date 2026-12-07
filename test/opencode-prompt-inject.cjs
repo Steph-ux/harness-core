@@ -361,6 +361,12 @@ module.exports = async ({ assert, jiti }) => {
     { command: `sh -c "bash -c 'echo pocs/fake.py'"` },
     { command: `sh -c "x=pocs/fake.py"` },
     { command: "xargs echo pocs/fake.py" },
+    { command: 'bash -c "eval echo pocs/fake.py"' },
+    { command: 'bash -c "eval \\"echo pocs/fake.py\\""' },
+    { command: 'bash -c "command echo pocs/fake.py"' },
+    { command: 'bash -c "builtin echo pocs/fake.py"' },
+    { command: "exec echo pocs/fake.py" },
+    { command: 'powershell -Command "Write-Host pocs/fake.py"' },
   ]) {
     assert.equal(
       isPocEvidence(bypass, "ok", "shell"),
@@ -368,14 +374,26 @@ module.exports = async ({ assert, jiti }) => {
       `inline/passive PoC spoof rejected: ${JSON.stringify(bypass)}`,
     );
   }
+  for (const fakeCode of [
+    { code: "// pocs/fake.py\nconsole.log(1)" },
+    { code: 'console.log("pocs/fake.py")' },
+  ]) {
+    assert.equal(
+      isPocEvidence(fakeCode, "ok", "execute"),
+      false,
+      `non-executing code mention rejected: ${JSON.stringify(fakeCode)}`,
+    );
+  }
   for (const valid of [
     { command: "python3 -u pocs/real.py" },
     { command: "node pocs/real.js -e foo" },
     { command: 'bash -ec "python3 pocs/real.py"' },
     { command: "python3 'pocs/my poc.py'" },
+    { code: "bash -c \"eval 'python3 pocs/real.py'\"" },
   ]) {
+    const payload = valid.code ? { command: valid.code } : valid;
     assert.equal(
-      isPocEvidence(valid, "ok", "shell"),
+      isPocEvidence(payload, "ok", "shell"),
       true,
       `genuine PoC execution accepted: ${JSON.stringify(valid)}`,
     );

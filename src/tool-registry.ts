@@ -18,6 +18,7 @@ import {
   withFileLock,
 } from "./util";
 import { expandSecurityTerms, SECURITY_SHORT_TERMS, toolNote } from "./tool-catalog";
+import { configuredToolDirs } from "./installable";
 
 export type ToolLanguage = "mjs" | "py" | "sh";
 export type ToolStatus = "candidate" | "validated" | "active" | "retired";
@@ -847,10 +848,7 @@ export class ToolRegistry {
    * Readdir is cached and never performed for routine context injection.
    */
   scan(refresh = false): ToolCapability[] {
-    const configured = [
-      process.env.HARNESS_TOOL_HOME,
-      ...(process.env.HARNESS_TOOL_PATHS ?? "").split(path.delimiter),
-    ].filter((v): v is string => Boolean(v?.trim()));
+    const configured = configuredToolDirs();
     const inherited = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
     const explicitSet = new Set(configured.map((entry) => path.resolve(entry)));
     const dirs = [...new Set([...configured, ...inherited].map((entry) => path.resolve(entry)))];

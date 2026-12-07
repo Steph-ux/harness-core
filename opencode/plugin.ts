@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { coreRoot } from "./paths";
 import {
   assertOperatorDecision,
@@ -249,6 +250,16 @@ function succeeded(event: any): boolean {
 export default {
   id: "harness-core.proof",
   async setup(ctx: any) {
+    // Bust ESM module cache on host-side plugin reloads for pure gate modules
+    // so new exports (e.g. enforcedSkillGroupsFor) stay in sync with plugin.ts.
+    const importFresh = async (filePath: string) => {
+      try {
+        const mtime = Math.floor(fs.statSync(filePath).mtimeMs);
+        return await import(`${pathToFileURL(filePath).href}?v=${mtime}`);
+      } catch {
+        return await import(filePath);
+      }
+    };
     const { KnowledgeStore } = await import(
       path.join(coreRoot(), "src", "store.ts")
     );
@@ -272,7 +283,7 @@ export default {
       procedureBlock,
       procedureExcerpt,
       proofGaps,
-    } = await import(path.join(coreRoot(), "src", "prompt-inject.ts"));
+    } = await importFresh(path.join(coreRoot(), "src", "prompt-inject.ts"));
     const {
       applyLessonProposal,
       lessonPrompt,
@@ -292,9 +303,20 @@ export default {
       investigationBlock,
       INVESTIGATION_MARKER,
     } = await import(path.join(coreRoot(), "src", "investigation.ts"));
-    const { ROUTES, routeFor, enforcedSkillGroupsFor, requestText, ROUTER_MARKER } = await import(
-      path.join(coreRoot(), "src", "routing.ts")
+    const routingMod = await importFresh(
+      path.join(coreRoot(), "src", "routing.ts"),
     );
+    const { ROUTES, routeFor, enforcedSkillGroupsFor, requestText, ROUTER_MARKER } =
+      routingMod;
+    const resolveEnforcedSkillGroups =
+      typeof enforcedSkillGroupsFor === "function"
+        ? enforcedSkillGroupsFor
+        : (text: string): string[][] => {
+            const matched = routeFor(text, 6);
+            return Array.isArray(matched?.required) && matched.required.length
+              ? [matched.required]
+              : [];
+          };
     const {
       DEFAULT_DEADLINE_MS,
       MAX_DEADLINE_MS,
@@ -329,7 +351,7 @@ export default {
       detectPromptInjection,
       fenceUntrusted,
       stripInvisibleChars,
-    } = await import(path.join(coreRoot(), "src", "untrusted.ts"));
+    } = await importFresh(path.join(coreRoot(), "src", "untrusted.ts"));
     const { assetSteps } = await import(
       path.join(coreRoot(), "src", "coverage-roles.ts")
     );
@@ -2798,7 +2820,7 @@ export default {
               ]
                 .filter((value: unknown) => typeof value === "string")
                 .join("\n");
-              const findingEnforced = enforcedSkillGroupsFor(findingText);
+              const findingEnforced = resolveEnforcedSkillGroups(findingText);
               const rawGroups = [
                 ...(routedRequiredGroups.get(context.sessionID) ?? []),
                 ...findingEnforced,
