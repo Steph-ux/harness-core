@@ -65,7 +65,7 @@ Gateway `SUCCESSFUL` callback is not settlement. Unique `referenceId` each try.
 
 Write `total = unit × qty`, forward-only status, owner-only, independent payment verify. `cyber_source` the client JS that computes price.
 
-Race is optional: two POSTs ~50ms (or bounded HTTP/2 single-packet / last-byte synchronized batch via `burpsuite_repeater_send_request` / `burpsuite_intruder_start_attack`) + final GET. One slow request is not a race; always compare against a serial single-request negative control. Restore/purge under cleanup. Payment bound 1 XOF / 0.01.
+Race is optional: two POSTs ~50ms (or bounded HTTP/2 single-packet / last-byte synchronized batch via `tools.burpsuite.repeater_send_request` / `tools.burpsuite.intruder_start_attack`) + final GET. One slow request is not a race; always compare against a serial single-request negative control. Restore/purge under cleanup. Payment bound 1 XOF / 0.01.
 
 ### Stop
 

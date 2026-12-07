@@ -40,7 +40,7 @@ Quote every `0x...` the tool returned. No address = hypothesis. Absence of needl
 
 ### 4. Decompile the cited address
 
-`decompile` / `disassemble` at `0x...` (or `ghidra_decompile_function` / `rea_open_binary` via MCP). A string is not a sink. Confirm xrefs to `system` / `exec` / `strcpy` / `recv` / `connect` / crypto APIs. Function names in the decompiler are hypotheses until the address is returned.
+`decompile` / `disassemble` at `0x...` (or `tools.ghidra.decompile_function` / `tools.rea.open_binary` via MCP in `execute`). A string is not a sink. Confirm xrefs to `system` / `exec` / `strcpy` / `recv` / `connect` / crypto APIs. Function names in the decompiler are hypotheses until the address is returned.
 
 ### 5. Negative control
 

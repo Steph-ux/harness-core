@@ -219,7 +219,7 @@ export class PlatformStore {
       return;
     this.db
       .prepare(
-        "INSERT INTO search_records VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,text=excluded.text,hash=excluded.hash WHERE search_records.hash!=excluded.hash OR search_records.title!=excluded.title",
+        "INSERT INTO search_records VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,text=excluded.text,hash=excluded.hash WHERE search_records.scope=excluded.scope AND (search_records.hash!=excluded.hash OR search_records.title!=excluded.title)",
       )
       .run(
         id,
@@ -447,6 +447,161 @@ export class PlatformStore {
       return closed;
     });
   }
+  listMissions(scope: string, limit = 25) {
+    this.open(scope);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new Error("Invalid limit");
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM missions WHERE scope=? ORDER BY created DESC, rowid DESC LIMIT ?",
+      )
+      .all(scope, limit) as Row[];
+    return rows.map((row) => {
+      const m = this.mission(scope, String(row.id));
+      const root = this.missionRoot(scope, m.id);
+      const countRow = this.db
+        .prepare("SELECT COUNT(*) AS count FROM findings WHERE scope=? AND mission_id=?")
+        .get(scope, m.id) as { count?: number } | undefined;
+      return {
+        id: m.id,
+        title: m.title,
+        state: m.state,
+        createdAt: m.createdAt,
+        ...(root ? { root } : {}),
+        findingsCount: Number(countRow?.count ?? 0),
+        boundSessions: this.sessionsForMission(scope, m.id),
+        ...(m.closed ? { closed: m.closed } : {}),
+      };
+    });
+  }
+  reopenMission(
+    scope: string,
+    id: string,
+    reason: string,
+    operator: string,
+    fromNode?: string,
+  ): Mission {
+    const explanation = text(reason, 4000),
+      decidedBy = text(operator, 300);
+    return this.tx(() => {
+      const mission = this.mission(scope, id);
+      if (
+        mission.nodes.some(
+          (n) => n.state === "RUNNING" || n.state === "WAITING_APPROVAL",
+        )
+      )
+        throw new Error(
+          "Mission has running or waiting-approval work; inspect effects before reopening",
+        );
+      if (fromNode !== undefined) {
+        if (fromNode === "scope-validation")
+          throw new Error("scope-validation cannot be reopened");
+        if (!mission.nodes.some((n) => n.id === fromNode))
+          throw new Error(
+            `Unknown stage "${redactText(String(fromNode).slice(0, 128))}"`,
+          );
+      } else if (mission.state !== "CLOSED" && mission.state !== "COMPLETED") {
+        throw new Error(
+          "Mission is already open; use resume to switch to it, or specify a stage to reopen",
+        );
+      }
+      if (mission.state === "CLOSED") {
+        this.db
+          .prepare(
+            "DELETE FROM mission_closures WHERE mission_id=? AND scope=?",
+          )
+          .run(id, scope);
+      }
+      const allDone = mission.nodes.every(
+        (n) => n.state === "COMPLETED" || n.state === "SKIPPED",
+      );
+      if (fromNode !== undefined || allDone) {
+        const startNode =
+          fromNode ??
+          (mission.nodes.some((n) => n.id === "enumeration")
+            ? "enumeration"
+            : mission.nodes.some((n) => n.id === "analysis")
+              ? "analysis"
+              : mission.nodes.find((n) => n.id !== "scope-validation")?.id);
+        if (startNode) {
+          const resetSet = new Set<string>([startNode]);
+          let changed = true;
+          while (changed) {
+            changed = false;
+            for (const n of mission.nodes) {
+              if (
+                !resetSet.has(n.id) &&
+                n.dependsOn.some((d) => resetSet.has(d))
+              ) {
+                resetSet.add(n.id);
+                changed = true;
+              }
+            }
+          }
+          for (const nid of mission.nodes
+            .map((n) => n.id)
+            .filter((nodeId) => resetSet.has(nodeId))) {
+            this.checkpoint(scope, id, nid, "PENDING", {
+              reopenedMission: true,
+              fromNode: startNode,
+              reason: explanation,
+              decidedBy,
+              priorState: mission.state,
+              previousResultRetainedInHistory: true,
+            });
+            this.db
+              .prepare(
+                "UPDATE nodes SET state='PENDING',result='null',lease=NULL,owner=NULL,expires=NULL WHERE scope=? AND mission_id=? AND id=?",
+              )
+              .run(scope, id, nid);
+          }
+          if (
+            resetSet.has("report") &&
+            this.db
+              .prepare(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='workflow_reports'",
+              )
+              .get()
+          ) {
+            this.db
+              .prepare(
+                "UPDATE workflow_reports SET reviewed=0 WHERE scope=? AND mission_id=?",
+              )
+              .run(scope, id);
+          }
+        }
+      } else {
+        const anchorNode =
+          mission.nodes.find(
+            (n) => n.state === "PENDING" || n.state === "FAILED",
+          ) ?? mission.nodes[0];
+        if (anchorNode) {
+          this.checkpoint(scope, id, anchorNode.id, anchorNode.state, {
+            reopenedMission: true,
+            reason: explanation,
+            decidedBy,
+            priorState: mission.state,
+          });
+        }
+      }
+      this.db
+        .prepare(
+          "INSERT INTO active_missions VALUES(?,?) ON CONFLICT(scope)DO UPDATE SET id=excluded.id",
+        )
+        .run(scope, id);
+      const reopened = this.mission(scope, id);
+      this.index(
+        scope,
+        id,
+        "mission",
+        reopened.title,
+        json(reopened),
+        `cyber://mission/${id}`,
+        id,
+      );
+      return reopened;
+    });
+  }
   /** The report gate lives with the engagement workflow; a host registers it once. */
   setReportGuard(guard: (scope: string, missionId: string) => void) {
     this.reportGuard = guard;
@@ -470,6 +625,96 @@ export class PlatformStore {
       )
       .get(scope, missionId);
     return Boolean(row);
+  }
+  boundMission(scope: string, sessionId: string): Mission | undefined {
+    this.open(scope);
+    if (typeof sessionId !== "string" || !sessionId.trim()) return undefined;
+    const bound = this.db
+      .prepare(
+        "SELECT mission_id FROM session_missions WHERE scope=? AND session_id=?",
+      )
+      .get(scope, sessionId.trim());
+    return bound ? this.mission(scope, String(bound.mission_id)) : undefined;
+  }
+  sessionsForMission(scope: string, missionId: string): string[] {
+    this.open(scope);
+    identifier(missionId);
+    const rows = this.db
+      .prepare(
+        "SELECT session_id FROM session_missions WHERE scope=? AND mission_id=? ORDER BY updated DESC",
+      )
+      .all(scope, missionId) as Row[];
+    return rows.map((row) => String(row.session_id));
+  }
+  missionOwnerSessions(scope: string, missionId: string): string[] {
+    return this.sessionsForMission(scope, missionId);
+  }
+  private missionFromSessionObservations(
+    scope: string,
+    sessionObsIds: readonly string[],
+  ): Mission | undefined {
+    if (!sessionObsIds.length) return undefined;
+    const obsSet = new Set(sessionObsIds);
+    const rows = this.db
+      .prepare(
+        "SELECT id FROM missions WHERE scope=? ORDER BY created DESC LIMIT 20",
+      )
+      .all(scope) as Row[];
+    for (const row of rows) {
+      const m = this.mission(scope, String(row.id));
+      if (m.state === "CLOSED") continue;
+      if (
+        this.findings(scope, m.id).some((f) =>
+          f.evidence.some((eid) => obsSet.has(eid)),
+        )
+      ) {
+        return m;
+      }
+    }
+    return undefined;
+  }
+  activeForSession(
+    scope: string,
+    sessionId: string,
+    opts?: {
+      parentSessionIds?: string[];
+      sessionEarliestObsMs?: number;
+      sessionObsIds?: string[];
+    },
+  ): Mission | undefined {
+    this.open(scope);
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid) return undefined;
+    const direct = this.boundMission(scope, sid);
+    if (direct) return direct;
+    for (const pid of opts?.parentSessionIds ?? []) {
+      const parentMission = this.boundMission(scope, pid);
+      if (parentMission && parentMission.state !== "CLOSED") {
+        this.bindSessionMission(scope, sid, parentMission.id);
+        return parentMission;
+      }
+    }
+    const obsMission = opts?.sessionObsIds?.length
+      ? this.missionFromSessionObservations(scope, opts.sessionObsIds)
+      : undefined;
+    const candidate = this.active(scope);
+    if (!candidate) return obsMission;
+    const owners = this.sessionsForMission(scope, candidate.id);
+    if (owners.length > 0 && !owners.includes(sid)) {
+      if (obsMission) this.bindSessionMission(scope, sid, obsMission.id);
+      return obsMission;
+    }
+    const candMs = candidate.createdAt ? Date.parse(candidate.createdAt) : NaN;
+    if (
+      this.hasPriorMissions(scope, candidate.id) &&
+      Number.isFinite(opts?.sessionEarliestObsMs) &&
+      Number.isFinite(candMs) &&
+      candMs > opts!.sessionEarliestObsMs! + 1000
+    ) {
+      if (obsMission) this.bindSessionMission(scope, sid, obsMission.id);
+      return obsMission;
+    }
+    return candidate;
   }
   active(scope: string, sessionId?: string): Mission | undefined {
     this.open(scope);
@@ -655,6 +900,7 @@ export class PlatformStore {
   ): string {
     identifier(owner);
     return this.tx(() => {
+      const safeNode = redactText(String(node ?? "").slice(0, 128));
       const m = this.mission(scope, id);
       if (m.state === "CLOSED") throw new Error("Mission is closed");
       const n = m.nodes.find((n) => n.id === node);
@@ -664,7 +910,7 @@ export class PlatformStore {
           .map((x) => x.id)
           .join(", ");
         throw new Error(
-          `Node not ready: unknown stage "${node}" (valid stages: ${valid})`,
+          `Node not ready: unknown stage "${safeNode}" (valid stages: ${valid})`,
         );
       }
       if (n.id === "scope-validation")
@@ -673,7 +919,7 @@ export class PlatformStore {
         );
       if (n.state !== "PENDING")
         throw new Error(
-          `Node not ready: stage "${node}" is ${n.state}, expected PENDING`,
+          `Node not ready: stage "${safeNode}" is ${n.state}, expected PENDING`,
         );
       const blocking = n.dependsOn.filter(
         (dep) =>
@@ -683,7 +929,7 @@ export class PlatformStore {
       );
       if (blocking.length)
         throw new Error(
-          `Node not ready: stage "${node}" waits on unfinished dependencies: ${blocking.join(", ")}`,
+          `Node not ready: stage "${safeNode}" waits on unfinished dependencies: ${blocking.join(", ")}`,
         );
       const lease = newId();
       this.db
@@ -951,9 +1197,9 @@ export class PlatformStore {
     return this.tx(() => {
       const mission = this.mission(scope, id);
       if (mission.state === "CLOSED") throw new Error("Mission is closed");
-      if (mission.nodes.some((n) => n.state === "RUNNING"))
+      if (mission.nodes.some((n) => n.state === "RUNNING" || n.state === "WAITING_APPROVAL"))
         throw new Error(
-          "Mission has running work; inspect effects before reopening validation",
+          "Mission has running or waiting-approval work; inspect effects before reopening validation",
         );
       if (
         !mission.nodes.some(

@@ -129,7 +129,7 @@ If the second (unauthenticated) request returns the victim's settings HTML → c
 
 ### 7. Burp MCP & H2/Deception verification
 
-- Replay cache-poisoning and smuggling probes cleanly via `burpsuite_repeater_send_request` (one unkeyed header/path normalization change per probe, always isolated with a `?cb=<unique>` cache-buster).
+- Replay cache-poisoning and smuggling probes cleanly via `tools.burpsuite.repeater_send_request` (one unkeyed header/path normalization change per probe, always isolated with a `?cb=<unique>` cache-buster).
 - Check HTTP/2→HTTP/1.1 downgrade desync (`H2.CL` / `H2.TE` / CRLF in header names) and Web Cache Deception path confusion (`/static/..%2faccount`, semicolon/extension delimiters like `;.css`) against a clean unauthenticated static-asset control returning `404`/`200` without session data.
 
 ### 8. Negative controls

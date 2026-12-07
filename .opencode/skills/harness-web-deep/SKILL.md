@@ -65,7 +65,7 @@ cyber_process argv=["curl","-sS","-D","-","-H","Content-Type: application/json",
 cyber_process argv=["curl","-sS","-D","-","--data","q={{7*7}}","<url>"]
 ```
 
-OOB listener is its own observation (`burpsuite_collaborator_generate_payload` + `burpsuite_collaborator_poll_interactions` or `interactsh-client`). Replay manual mutations with `burpsuite_repeater_send_request`. Correlation id in the callback path.
+OOB listener is its own observation (`tools.burpsuite.collaborator_generate_payload` + `tools.burpsuite.collaborator_poll_interactions` or `interactsh-client`). Replay manual mutations with `tools.burpsuite.repeater_send_request`. Correlation id in the callback path.
 
 ### Modern Web / Framework checks (one per hypothesis)
 

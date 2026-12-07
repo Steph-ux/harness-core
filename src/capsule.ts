@@ -216,14 +216,17 @@ export function capsule(
     findings?: CapsuleFinding[];
     entities?: CapsuleEntityGroup[];
     maxParallel?: number;
+    missionSessionIds?: string[];
+    unboundTasksOnly?: boolean;
   } = {},
 ): Capsule {
   const missionId = options.mission?.id;
+  const taskMissionId = missionId ?? (options.unboundTasksOnly ? null : undefined);
   const missionCutoff =
     options.mission?.isolated && options.mission.createdAt
       ? Date.parse(options.mission.createdAt)
       : Number.NaN;
-  const scopedTasks = taskStore.list(scope, missionId);
+  const scopedTasks = taskStore.list(scope, taskMissionId);
   const wanted = [
     ...new Set(
       scopedTasks.flatMap((task) =>
@@ -319,6 +322,9 @@ export function capsule(
       options.processes?.length ||
       options.references?.length,
   );
+  const allowedSessionSet = Array.isArray(options.missionSessionIds) && options.missionSessionIds.length
+    ? new Set(options.missionSessionIds)
+    : undefined;
   if (
     !recent.length &&
     hasScopeWork &&
@@ -329,6 +335,7 @@ export function capsule(
       recent = knowledge
         .observationsForScope(scope, Math.min(obsLimit, 10))
         .filter((item) => {
+          if (allowedSessionSet && !allowedSessionSet.has(item.sessionId)) return false;
           if (!Number.isFinite(missionCutoff)) return true;
           const ts = Date.parse(item.timestamp ?? "");
           return Number.isFinite(ts) && ts >= missionCutoff;
@@ -366,7 +373,7 @@ export function capsule(
         tasks.filter((t) => t.status === "blocked").map((t) => t.id),
       );
       const ready = taskStore
-        .delegable(scope, missionId)
+        .delegable(scope, taskMissionId)
         .filter((t) => !blockedIds.has(t.id));
       if (ready.length >= 2) {
         delegation = {
@@ -507,7 +514,7 @@ function compactCapsuleText(value: Capsule): string {
   if (value.mission) {
     const m = value.mission;
     const stages = m.stages
-      .filter((s) => s.state !== "COMPLETED")
+      .filter((s) => !["COMPLETED", "SKIPPED"].includes(s.state))
       .map((s) => `${s.id}(${s.state})`)
       .join(", ");
     lines.push("");
@@ -626,7 +633,7 @@ export function closingGate(value: Capsule): string {
   // investigation coverage are facts about the past, not work still to do.
   if (mission && !isClosed) {
     const pending = mission.stages
-      .filter((stage) => stage.state !== "COMPLETED")
+      .filter((stage) => !["COMPLETED", "SKIPPED"].includes(stage.state))
       .map((stage) => `${stage.id} (${stage.state})`);
     if (mission.state !== "COMPLETED" && pending.length)
       blockers.push(

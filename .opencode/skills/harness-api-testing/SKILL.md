@@ -63,7 +63,7 @@ A class not in the spec stays `not-tested`. Pagination, method override and dupl
 
 ### Evidence ids
 
-- **Burp MCP workflow**: correlate discovered OpenAPI/proxy routes via `burpsuite_get_proxy_history`, replay auth/method-override/pagination boundary checks via `burpsuite_repeater_send_request`, and verify unauthenticated `401`/`403` negative controls.
+- **Burp MCP workflow**: correlate discovered OpenAPI/proxy routes via `tools.burpsuite.get_proxy_history`, replay auth/method-override/pagination boundary checks via `tools.burpsuite.repeater_send_request`, and verify unauthenticated `401`/`403` negative controls.
 Inventory, unauth, low-priv, optional BOLA/canary. Spec chunk as `cyber_source`. Untested route classes stay `not-tested`.
 
 ### Input canary

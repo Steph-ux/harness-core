@@ -383,11 +383,71 @@ module.exports = async ({ assert, jiti }) => {
   for (const fakeCode of [
     { code: "// pocs/fake.py\nconsole.log(1)" },
     { code: 'console.log("pocs/fake.py")' },
+    { code: 'return "run() pocs/fake.py"' },
+    { code: 'await tools.write({ path: "pocs/xss.py", content: "x" }); /a/.exec("a");' },
+    { code: 'await tools.bash({ command: "echo pocs/fake.py" })' },
+    { code: 'await tools.cyber_process({ action: "run", argv: ["python3", "pocs/xss.py"] })' },
   ]) {
     assert.equal(
-      isPocEvidence(fakeCode, "ok", "execute"),
+      isPocEvidence(fakeCode, '{"id":"proc-1"}', "execute"),
       false,
       `non-executing code mention rejected: ${JSON.stringify(fakeCode)}`,
+    );
+  }
+  assert.equal(
+    isPocEvidence({ code: 'run("pocs/xss.py")' }, "ok", "burpsuite.burp_import_bambda"),
+    false,
+    "non-execute MCP tool with code property is not accepted as PoC execution",
+  );
+  assert.equal(
+    isPocEvidence({ code: 'await tools["bash"]({ command: "python3 pocs/xss.py" })' }, "ok", "execute"),
+    true,
+    "execute bracketed tools['bash'] running pocs/ script is accepted",
+  );
+  assert.equal(
+    isPocEvidence(
+      { code: 'await tools.cyber_process({ action: "read", id: "proc-1", waitMs: 5000 })' },
+      JSON.stringify({ id: "proc-1", status: "succeeded", exitCode: 0, command: "python3 pocs/xss.py" }),
+      "execute",
+    ),
+    true,
+    "execute calling cyber_process action=read with succeeded JSON command is accepted",
+  );
+
+  for (const shellSpoof of [
+    { command: 'bash -c "command -v ./pocs/fake.py"' },
+    { command: "command -V ./pocs/fake.py" },
+    { command: "python3 -VV pocs/fake.py" },
+    { command: "python3 -uV pocs/fake.py" },
+    { command: "bash -n pocs/fake.sh" },
+    { command: "node --check pocs/fake.js" },
+    { command: "php -l pocs/fake.php" },
+    { command: "ruby -c pocs/fake.rb" },
+    { command: "perl -c pocs/fake.pl" },
+    { command: 'bash -c "true || python3 pocs/fake.py"' },
+    { command: 'bash -c "false && python3 pocs/fake.py || true"' },
+    { command: "time -p echo pocs/fake.py" },
+    { command: "sudo --user root echo pocs/fake.py" },
+    { command: "timeout 10 -- echo pocs/fake.py" },
+    { command: "xargs --max-args 1 echo pocs/fake.py" },
+    { command: 'bash -o errexit -c "true" pocs/fake.py' },
+    { command: "whoami &> pocs/fake.py" },
+  ]) {
+    assert.equal(
+      isPocEvidence(shellSpoof, "ok", "shell"),
+      false,
+      `hardened shell spoof rejected: ${JSON.stringify(shellSpoof)}`,
+    );
+  }
+  for (const shellValid of [
+    { command: "powershell -ExecutionPolicy Bypass -File pocs/real.ps1" },
+    { command: 'bash -o pipefail -c "python3 pocs/real.py"' },
+    { command: 'env -S "python3 pocs/real.py"' },
+  ]) {
+    assert.equal(
+      isPocEvidence(shellValid, "ok", "shell"),
+      true,
+      `genuine wrapped PoC execution accepted: ${JSON.stringify(shellValid)}`,
     );
   }
   for (const valid of [

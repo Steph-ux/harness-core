@@ -429,6 +429,39 @@ module.exports = async ({ assert, jiti }) => {
   });
   assert.equal(recoveredLockRecover.name, "methode-stale-recover", "stale dead-PID .lock.recover sentinel is recovered cleanly");
 
+  // Regression: publish() preserves publishing.json when rollback fails after index write error
+  const dirMethod = skills.propose(scope, {
+    ...method,
+    name: "methode-publish-marker",
+    description: "Verify publish rollback failure preserves publishing.json marker.",
+    procedure: ["Read the target file.", "Check the expected token."],
+  });
+  assert.equal(dirMethod.status, "active");
+  const skillDir = path.join(state, "skills", "revisions", scope, dirMethod.category, "methode-publish-marker");
+  const origWriteMutable = skills.writeMutable.bind(skills);
+  let writeCalls = 0;
+  skills.writeMutable = (file, content) => {
+    writeCalls += 1;
+    if (String(file).endsWith(`${path.sep}index.json`) && writeCalls >= 1) {
+      throw new Error("simulated index write error");
+    }
+    if (String(file).endsWith(`${path.sep}SKILL.md`)) {
+      throw new Error("simulated rollback write error");
+    }
+    return origWriteMutable(file, content);
+  };
+  assert.throws(
+    () => skills.deprecate(scope, "methode-publish-marker", "obsolete"),
+    /simulated index write error/,
+    "failed index write propagates during publish",
+  );
+  skills.writeMutable = origWriteMutable;
+  assert.equal(
+    fs.existsSync(path.join(skillDir, "publishing.json")),
+    true,
+    "publishing.json marker is preserved for crash recovery when rollback fails",
+  );
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });

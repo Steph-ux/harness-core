@@ -1699,8 +1699,10 @@ const PASSIVE_POC_TOOLS = new Set([
   "echo", "printf", "cat", "head", "tail", "less", "more", "ls", "dir",
   "find", "stat", "file", "wc", "grep", "rg", "awk", "sed", "pwd",
   "which", "test", "true", "false", "touch", "chmod", "chown", "mkdir",
-  "rm", "cp", "mv", "ln", "tee",
+  "rm", "cp", "mv", "ln", "tee", "curl", "wget",
 ]);
+
+const SETUP_CHAIN_TOOLS = new Set(["cd", "export", "true", "echo", "pwd", ":"]);
 
 const POC_ARG_RE =
   /(?:^|[\\/])pocs?[\\/][^"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)$/i;
@@ -1843,6 +1845,66 @@ function tokenizeCommandString(raw: string): string[] {
   return tokens;
 }
 
+function splitChainedShellSegments(raw: string): string[] {
+  const segments: string[] = [];
+  let cur = "";
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaping) {
+      cur += ch;
+      escaping = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      cur += ch;
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    const two = raw.slice(i, i + 2);
+    if (two === "&&" || two === "||") {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      i += 1;
+      continue;
+    }
+    if (ch === ";" || ch === "|" || ch === "\n" || ch === "\r") {
+      if (cur.trim()) segments.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push(cur.trim());
+  return segments;
+}
+
+function commandTokensFromShellCommand(raw: string): string[] {
+  const segments = splitChainedShellSegments(raw);
+  let fallback: string[] = [];
+  for (const segment of segments) {
+    const tokens = tokenizeCommandString(segment);
+    if (!tokens.length) continue;
+    if (!fallback.length) fallback = tokens;
+    const unwrapped = unwrapCommandTokens(tokens);
+    if (!unwrapped.length) continue;
+    const bin = path.posix.basename(unwrapped[0].replace(/\\/g, "/")).toLowerCase();
+    if (!SETUP_CHAIN_TOOLS.has(bin)) return tokens;
+  }
+  return fallback;
+}
+
 function commandTokensFromObservation(obs: {
   tool: string;
   input?: unknown;
@@ -1860,7 +1922,7 @@ function commandTokensFromObservation(obs: {
       try {
         const parsed = JSON.parse(obs.output) as Record<string, unknown>;
         if (typeof parsed.command === "string" && parsed.command.trim()) {
-          return tokenizeCommandString(parsed.command.trim());
+          return commandTokensFromShellCommand(parsed.command.trim());
         }
       } catch {
         /* Ignore non-JSON cyber_process output. */
@@ -1874,7 +1936,7 @@ function commandTokensFromObservation(obs: {
         : typeof input.cmd === "string"
           ? input.cmd
           : "";
-    if (raw.trim()) return tokenizeCommandString(raw.trim());
+    if (raw.trim()) return commandTokensFromShellCommand(raw.trim());
   }
   return [];
 }
@@ -1890,7 +1952,13 @@ function isNonTerminalProcessObs(obs: {
       ? (obs.input as Record<string, unknown>)
       : undefined;
   const action = typeof input?.action === "string" ? input.action : "";
-  if (action === "status" || action === "list" || action === "stop") return true;
+  if (
+    action === "status" ||
+    action === "list" ||
+    action === "stop" ||
+    action === "prune"
+  )
+    return true;
   if (typeof obs.output === "string" && obs.output.trim().startsWith("{")) {
     try {
       const parsed = JSON.parse(obs.output) as Record<string, unknown>;
@@ -1912,9 +1980,215 @@ function isNonTerminalProcessObs(obs: {
   return false;
 }
 
+function scanExecuteJs(code: string): { noComments: string; codeOnly: string } {
+  const noComments: string[] = [];
+  const codeOnly: string[] = [];
+  const tplDepths: number[] = [];
+  let braceDepth = 0;
+  let lastSig = "";
+  let regexExpected = true;
+  const regexPrevKeywords = new Set([
+    "return", "typeof", "void", "delete", "await", "throw", "in", "of", "case", "else", "yield",
+  ]);
+  const updateRegexHint = (wordOrChar: string) => {
+    lastSig = wordOrChar;
+    if (
+      wordOrChar === "" ||
+      "([{:;,=!&|?~+-*%<>/^".includes(wordOrChar) ||
+      regexPrevKeywords.has(wordOrChar)
+    ) {
+      regexExpected = true;
+    } else {
+      regexExpected = false;
+    }
+  };
+  let i = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    const next = code[i + 1];
+    // Comments
+    if (ch === "/" && next === "/") {
+      const start = i;
+      i += 2;
+      while (i < code.length && code[i] !== "\n" && code[i] !== "\r") i += 1;
+      const ws = " ";
+      noComments.push(ws);
+      codeOnly.push(ws);
+      void start;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < code.length && !(code[i] === "*" && code[i + 1] === "/")) i += 1;
+      if (i < code.length) i += 2;
+      noComments.push(" ");
+      codeOnly.push(" ");
+      continue;
+    }
+    // Regex literal
+    if (ch === "/" && regexExpected) {
+      let j = i + 1;
+      let inClass = false;
+      let esc = false;
+      while (j < code.length) {
+        const rc = code[j];
+        if (esc) {
+          esc = false;
+        } else if (rc === "\\") {
+          esc = true;
+        } else if (rc === "[" && !inClass) {
+          inClass = true;
+        } else if (rc === "]" && inClass) {
+          inClass = false;
+        } else if (rc === "/" && !inClass) {
+          j += 1;
+          while (j < code.length && /[a-z]/i.test(code[j])) j += 1;
+          break;
+        } else if (rc === "\n" || rc === "\r") {
+          break;
+        }
+        j += 1;
+      }
+      noComments.push(" ");
+      codeOnly.push(" ");
+      i = j;
+      updateRegexHint(")");
+      continue;
+    }
+    // Quoted strings '...' or "..."
+    if (ch === "'" || ch === '"') {
+      const start = i;
+      const quote = ch;
+      i += 1;
+      let esc = false;
+      while (i < code.length) {
+        const sc = code[i];
+        i += 1;
+        if (esc) {
+          esc = false;
+          continue;
+        }
+        if (sc === "\\") {
+          esc = true;
+          continue;
+        }
+        if (sc === quote) break;
+      }
+      noComments.push(code.slice(start, i));
+      codeOnly.push('""');
+      updateRegexHint('"');
+      continue;
+    }
+    // Template literal start
+    if (ch === "`") {
+      noComments.push("`");
+      codeOnly.push(" ");
+      i += 1;
+      while (i < code.length) {
+        const tc = code[i];
+        if (tc === "\\") {
+          noComments.push(code.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
+        if (tc === "`") {
+          noComments.push("`");
+          codeOnly.push(" ");
+          i += 1;
+          updateRegexHint("`");
+          break;
+        }
+        if (tc === "$" && code[i + 1] === "{") {
+          noComments.push("${");
+          codeOnly.push(" ");
+          tplDepths.push(braceDepth);
+          braceDepth += 1;
+          i += 2;
+          updateRegexHint("{");
+          break;
+        }
+        noComments.push(tc);
+        i += 1;
+      }
+      continue;
+    }
+    // Closing `}` of a template interpolation
+    if (
+      ch === "}" &&
+      tplDepths.length > 0 &&
+      braceDepth - 1 === tplDepths[tplDepths.length - 1]
+    ) {
+      tplDepths.pop();
+      braceDepth -= 1;
+      noComments.push("}");
+      codeOnly.push(" ");
+      i += 1;
+      while (i < code.length) {
+        const tc = code[i];
+        if (tc === "\\") {
+          noComments.push(code.slice(i, i + 2));
+          i += 2;
+          continue;
+        }
+        if (tc === "`") {
+          noComments.push("`");
+          codeOnly.push(" ");
+          i += 1;
+          updateRegexHint("`");
+          break;
+        }
+        if (tc === "$" && code[i + 1] === "{") {
+          noComments.push("${");
+          codeOnly.push(" ");
+          tplDepths.push(braceDepth);
+          braceDepth += 1;
+          i += 2;
+          updateRegexHint("{");
+          break;
+        }
+        noComments.push(tc);
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "{") braceDepth += 1;
+    else if (ch === "}" && braceDepth > 0) braceDepth -= 1;
+    noComments.push(ch);
+    codeOnly.push(ch);
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < code.length && /[A-Za-z0-9_$]/.test(code[end])) {
+        noComments.push(code[end]);
+        codeOnly.push(code[end]);
+        end += 1;
+      }
+      updateRegexHint(code.slice(i, end));
+      i = end;
+      continue;
+    }
+    if (!/\s/.test(ch)) updateRegexHint(ch);
+    else void lastSig;
+    i += 1;
+  }
+  return {
+    noComments: noComments.join(""),
+    codeOnly: codeOnly.join(""),
+  };
+}
+
+function unquoteJsString(raw: string): string | null {
+  if (raw.length < 2) return null;
+  const q = raw[0];
+  if ((q !== '"' && q !== "'") || raw[raw.length - 1] !== q) return null;
+  return raw.slice(1, -1).replace(/\\(.)/g, (_m, c: string) =>
+    c === "n" ? "\n" : c === "r" ? "\r" : c === "t" ? "\t" : c,
+  );
+}
+
 /**
- * Extract real `tools.<ns>.<tool>(...)` and `tools.cyber_*(...)` calls from
- * Code Mode `execute` observations, ignoring comments and string literals.
+ * Extract real `tools.<ns>.<tool>(...)`, `tools.cyber_*(...)`, and CLI binaries
+ * invoked via `tools.bash`/`tools.shell`/`tools.cyber_process` from Code Mode
+ * `execute` observations, ignoring comments, regexes, and inert string literals.
  */
 function extractExecuteSandboxTools(obs: {
   tool: string;
@@ -1927,38 +2201,102 @@ function extractExecuteSandboxTools(obs: {
       : undefined;
   const code = input?.code;
   if (typeof code !== "string" || !code.trim()) return [];
-  const noComments = code.replace(
-    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
-    (m, str) => str || " ",
-  );
-  const normalized = noComments
+  const { noComments } = scanExecuteJs(code);
+  const bracketNormalized = noComments
     .replace(/\btools\s*\[\s*["']([a-zA-Z0-9_-]+)["']\s*\]/g, "tools.$1")
     .replace(
       /(\btools\.[a-zA-Z0-9_-]+)\s*\[\s*["']([a-zA-Z0-9_-]+)["']\s*\]/g,
       "$1.$2",
-    )
-    .replace(
-      /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g,
-      '""',
     );
+  const { codeOnly } = scanExecuteJs(bracketNormalized);
   const found: string[] = [];
   const seen = new Set<string>();
   const add = (name: string) => {
-    if (!seen.has(name)) {
+    if (name && !seen.has(name)) {
       seen.add(name);
       found.push(name);
     }
   };
-  for (const m of normalized.matchAll(
+  for (const m of codeOnly.matchAll(
     /\btools\.([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_-]+)\s*\(/g,
   )) {
-    const [, ns, fn] = m;
-    if (ns !== "search" && fn !== "search") add(`${ns}.${fn}`);
+    const [, ns] = m;
+    const fn = m[2];
+    if (ns !== "search") add(`${ns}.${fn}`);
   }
-  for (const m of normalized.matchAll(/\btools\.(cyber_[a-z0-9_]+)\s*\(/g)) {
+  for (const m of codeOnly.matchAll(/\btools\.(cyber_[a-z0-9_]+)\s*\(/g)) {
     add(m[1]);
   }
+  for (const m of bracketNormalized.matchAll(/\btools\.(bash|shell|cyber_process)\s*\(/g)) {
+    const fn = m[1];
+    const start = m.index + m[0].length - 1;
+    let depth = 0;
+    let quote: string | null = null;
+    let esc = false;
+    let args = "";
+    for (let i = start; i < bracketNormalized.length; i++) {
+      const c = bracketNormalized[i];
+      if (esc) { esc = false; continue; }
+      if (quote) {
+        if (c === "\\") esc = true;
+        else if (c === quote) quote = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+      if (c === "(") depth += 1;
+      else if (c === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          args = bracketNormalized.slice(start + 1, i);
+          break;
+        }
+      }
+    }
+    if (!args) continue;
+    if (fn === "bash" || fn === "shell") {
+      const cmdMatch = /(?:^|[{,\s])(?:command|cmd)\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/.exec(args);
+      const cmd = cmdMatch ? unquoteJsString(cmdMatch[1]) : null;
+      if (cmd) {
+        const toks = commandTokensFromShellCommand(cmd);
+        const name = toks.length ? toolNameFromTokens(toks, fn) : "";
+        if (name && name !== fn) add(name);
+      }
+    } else {
+      const argvMatch = /(?:^|[{,\s])argv\s*:\s*\[([^\]]*)\]/.exec(args);
+      if (argvMatch) {
+        const toks: string[] = [];
+        for (const lit of argvMatch[1].matchAll(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g)) {
+          const val = unquoteJsString(lit[1]);
+          if (val !== null) toks.push(val);
+        }
+        if (toks.length) {
+          const name = toolNameFromTokens(toks, "cyber_process");
+          if (name && name !== "cyber_process") add(name);
+        }
+      }
+    }
+  }
   return found;
+}
+
+function toolNameFromTokens(rawTokens: readonly string[], fallback: string): string {
+  const unwrapped = unwrapCommandTokens(rawTokens);
+  if (!unwrapped.length) return fallback;
+  const bin = path.posix.basename(unwrapped[0].replace(/\\/g, "/")) || fallback;
+  const lowerBin = bin.toLowerCase();
+  if (!PASSIVE_POC_TOOLS.has(lowerBin)) {
+    for (let i = 1; i < unwrapped.length; i++) {
+      const tok = unwrapped[i];
+      if (!tok) continue;
+      if (/^(?:[12&]?>>?|-o|-O|--output)$/i.test(tok)) {
+        i += 1;
+        continue;
+      }
+      if (/^(?:[12&]?>>?|-o|-O|--output=)/i.test(tok)) continue;
+      if (POC_ARG_RE.test(tok)) return "poc-script";
+    }
+  }
+  return bin;
 }
 
 function executedToolName(obs: {
@@ -1968,17 +2306,7 @@ function executedToolName(obs: {
 }): string {
   const rawTokens = commandTokensFromObservation(obs);
   if (!rawTokens.length) return obs.tool;
-  const unwrapped = unwrapCommandTokens(rawTokens);
-  if (!unwrapped.length) return obs.tool;
-  const bin = path.posix.basename(unwrapped[0].replace(/\\/g, "/")) || obs.tool;
-  const lowerBin = bin.toLowerCase();
-  if (
-    !PASSIVE_POC_TOOLS.has(lowerBin) &&
-    unwrapped.some((tok) => POC_ARG_RE.test(tok))
-  ) {
-    return "poc-script";
-  }
-  return bin;
+  return toolNameFromTokens(rawTokens, obs.tool);
 }
 
 // ---------------------------------------------------------------------------

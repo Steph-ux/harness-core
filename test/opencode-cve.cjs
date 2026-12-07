@@ -952,6 +952,80 @@ module.exports = async ({ assert, jiti }) => {
         /technology/,
         "search with an empty technology name is refused",
       );
+
+      // Distro banner version stripping (8.9p1-3ubuntu0.6 == 8.9p1), CPE product filtering, and partial EPSS scores.
+      const { compareVersions, multiSourceLookup: cveLookup } = jiti(
+        path.join(CORE, "src", "cve-sources.ts"),
+      );
+      assert.equal(
+        compareVersions("8.9p1-3ubuntu0.6", "8.9p1"),
+        0,
+        "distro packaging revision -3ubuntu0.6 strips cleanly from OpenSSH banner",
+      );
+      assert.equal(
+        compareVersions("2.4.52-1ubuntu4.7", "2.4.52"),
+        0,
+        "distro packaging revision -1ubuntu4.7 strips cleanly from Apache banner",
+      );
+      let epssCalls = 0;
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes("services.nvd.nist.gov")) {
+          const vulns = Array.from({ length: 55 }, (_, idx) => ({
+            cve: {
+              id: `CVE-2024-${1000 + idx}`,
+              descriptions: [{ lang: "en", value: "OpenSSH 8.9p1 issue" }],
+              metrics: { cvssMetricV31: [{ cvssData: { baseScore: 7.5, baseSeverity: "HIGH" } }] },
+              configurations: [
+                {
+                  nodes: [
+                    {
+                      cpeMatch: [
+                        {
+                          vulnerable: true,
+                          criteria: idx === 0
+                            ? "cpe:2.3:a:unrelated_vendor:unrelated_app:*:*:*:*:*:*:*:*"
+                            : "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
+                          versionEndIncluding: "8.9p1",
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          }));
+          return new Response(JSON.stringify({ vulnerabilities: vulns }), { status: 200 });
+        }
+        if (u.includes("api.first.org")) {
+          epssCalls += 1;
+          if (epssCalls === 1) {
+            return new Response(
+              JSON.stringify({ data: [{ cve: "CVE-2024-1001", epss: "0.42", percentile: "0.9" }] }),
+              { status: 200 },
+            );
+          }
+          return new Response("upstream error", { status: 503 });
+        }
+        if (u.includes("cisa.gov")) {
+          return new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      };
+      try {
+        const out = await cveLookup("openssh", "8.9p1-3ubuntu0.6", { enrich: true });
+        assert.equal(
+          out.results.some((r) => r.id === "CVE-2024-1000"),
+          false,
+          "unrelated CPE vendor/product is filtered out from cpe-match",
+        );
+        const matchedCve = out.results.find((r) => r.id === "CVE-2024-1001");
+        assert.ok(matchedCve, "OpenSSH distro banner matches <=8.9p1 CPE range");
+        assert.equal(matchedCve.epss, 0.42, "partial EPSS scores from batch 1 survive batch 2 error");
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
     } finally {
       if (typeof unload === "function") unload();
     }

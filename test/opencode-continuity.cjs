@@ -681,6 +681,210 @@ module.exports = async ({ assert, jiti }) => {
     fs.rmSync(isoWs, { recursive: true, force: true });
   }
 
+  // Concurrent sessions sharing a scope must never hijack each other's mission,
+  // entities, processes, or observations, while subagents inherit their parent's mission.
+  const isoSessWs = fs.mkdtempSync(path.join(os.tmpdir(), "harness-sess-isolation-"));
+  const isoSessState = path.join(isoSessWs, "state");
+  fs.mkdirSync(isoSessState, { recursive: true });
+  const prevStateRoot = process.env.HARNESS_STATE_ROOT;
+  process.env.HARNESS_STATE_ROOT = isoSessState;
+  try {
+    const sessFix = makeContext(isoSessWs);
+    sessFix.sessions.set("ses_sub_b", isoSessWs);
+    const origGet = sessFix.ctx.session.get;
+    sessFix.ctx.session.get = async (args) => {
+      const base = await origGet(args);
+      if (args?.sessionID === "ses_sub_b") {
+        return { ...base, parentID: "ses_b" };
+      }
+      return base;
+    };
+    const { KnowledgeStore: KS2 } = jiti(path.join(CORE, "src/store.ts"));
+    const { PlatformStore: PS2 } = jiti(path.join(CORE, "src/platform-store.ts"));
+    const ks2 = new KS2(path.join(isoSessState, "knowledge.sqlite"));
+    const ps2 = new PS2(path.join(isoSessState, "platform.sqlite"), ks2);
+    const sc2 = scopeFor(isoSessWs);
+    // Legacy Session A started working earlier with its own observation & entity
+    ks2.upsertSession({
+      id: "ses_a_legacy",
+      scope: sc2,
+      cwd: isoSessWs,
+      status: "active",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+    });
+    const obsA = ks2.recordObservation({
+      id: "obs-a-legacy",
+      sessionId: "ses_a_legacy",
+      scope: sc2,
+      tool: "shell",
+      input: { command: "echo anip" },
+      output: "ANIP output\n",
+      success: true,
+      timestamp: "2026-12-01T10:01:00.000Z",
+    });
+    ps2.upsertEntity(sc2, {
+      type: "domain",
+      key: "anip.example",
+      observationIds: [obsA.id],
+    });
+    const pluginMod = jiti(path.join(CORE, "opencode/plugin.ts")).default;
+    await loadPlugin(pluginMod, sessFix.ctx);
+    const callMission = (sesId, input) =>
+      sessFix.tools.get("cyber_mission").execute(input, {
+        sessionID: sesId,
+        agent: "build",
+        messageID: "m",
+        id: "c-" + sesId,
+        progress: () => {},
+        signal: new AbortController().signal,
+      });
+    const callTasks = (sesId, input) =>
+      sessFix.tools.get("cyber_tasks").execute(input, {
+        sessionID: sesId,
+        agent: "build",
+        messageID: "m",
+        id: "t-" + sesId,
+        progress: () => {},
+        signal: new AbortController().signal,
+      });
+    const callInvestigation = (sesId, input) =>
+      sessFix.tools.get("cyber_investigation").execute(input, {
+        sessionID: sesId,
+        agent: "build",
+        messageID: "m",
+        id: "i-" + sesId,
+        progress: () => {},
+        signal: new AbortController().signal,
+      });
+    // Session B creates Mission B (binds ses_b -> Mission B and sets active_missions -> Mission B)
+    const missionB = JSON.parse(
+      (
+        await callMission("ses_b", {
+          action: "create",
+          title: "PGS Grove Isolated",
+          boundaries: "Target: pgs.example only.",
+        })
+      ).content,
+    );
+    const taskB = JSON.parse(
+      (await callTasks("ses_b", { action: "add", title: "PGS secret branch" })).content,
+    );
+    ks2.upsertSession({
+      id: "ses_b",
+      scope: sc2,
+      cwd: isoSessWs,
+      status: "active",
+      updatedAt: new Date().toISOString(),
+    });
+    const obsB = ks2.recordObservation({
+      id: "obs-b-pgs",
+      sessionId: "ses_b",
+      scope: sc2,
+      tool: "shell",
+      input: { command: "echo pgs" },
+      output: "PGS output\n",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
+    ps2.upsertEntity(sc2, {
+      type: "domain",
+      key: "pgs.example",
+      observationIds: [obsB.id],
+    });
+
+    // Session A (legacy unbound) must NOT be hijacked by Mission B or see Mission B tasks
+    const evtA = sessFix.contextEvent({ sessionID: "ses_a_legacy" });
+    await sessFix.hooks.get("context")(evtA);
+    const textA = evtA.system
+      .map((b) => (typeof b?.text === "string" ? b.text : ""))
+      .join("\n");
+    assert.equal(textA.includes(missionB.id), false, "Session A is never hijacked by Session B's mission");
+    assert.equal(textA.includes("pgs.example"), false, "Session A never receives Session B's entities");
+    assert.equal(textA.includes("obs-b-pgs"), false, "Session A never inherits Session B's observations");
+    assert.equal(textA.includes("PGS secret branch"), false, "Session A never sees Mission B's tasks in continuity");
+
+    const tasksListA = JSON.parse((await callTasks("ses_a_legacy", { action: "list" })).content);
+    assert.equal(
+      tasksListA.tasks.some((t) => t.id === taskB.id),
+      false,
+      "cyber_tasks list from Session A hides Mission B's tasks",
+    );
+    await assert.rejects(
+      () => callTasks("ses_a_legacy", { action: "start", id: taskB.id }),
+      /different mission/i,
+      "Session A cannot mutate Mission B's task",
+    );
+    await assert.rejects(
+      () => callTasks("ses_a_legacy", { action: "remove", id: taskB.id }),
+      /different mission/i,
+      "Session A cannot remove Mission B's task",
+    );
+    const taskUnboundA = JSON.parse(
+      (await callTasks("ses_a_legacy", { action: "add", title: "ANIP unbound note" })).content,
+    );
+    const tasksListB = JSON.parse((await callTasks("ses_b", { action: "list" })).content);
+    assert.equal(
+      tasksListB.tasks.some((t) => t.id === taskUnboundA.id),
+      false,
+      "Mission B does not see unbound Session A tasks",
+    );
+    const invA = JSON.parse((await callInvestigation("ses_a_legacy", { action: "status" })).content);
+    assert.equal(
+      JSON.stringify(invA).includes("PGS secret branch"),
+      false,
+      "cyber_investigation status from Session A excludes Mission B tasks",
+    );
+
+    // cyber_mission status is read-only and does NOT bind Session A to Mission B
+    await callMission("ses_a_legacy", { action: "status", id: missionB.id });
+    const evtAAfterStatus = sessFix.contextEvent({ sessionID: "ses_a_legacy" });
+    await sessFix.hooks.get("context")(evtAAfterStatus);
+    const textAAfterStatus = evtAAfterStatus.system
+      .map((b) => (typeof b?.text === "string" ? b.text : ""))
+      .join("\n");
+    assert.equal(
+      textAAfterStatus.includes(missionB.id),
+      false,
+      "cyber_mission status stays read-only and does not bind Session A to Mission B",
+    );
+
+    // Brand-new top-level Session C must NOT inherit Session B's owned mission either
+    const evtC = sessFix.contextEvent({ sessionID: "ses_c_new" });
+    await sessFix.hooks.get("context")(evtC);
+    const textC = evtC.system
+      .map((b) => (typeof b?.text === "string" ? b.text : ""))
+      .join("\n");
+    assert.equal(textC.includes(missionB.id), false, "new unrelated top-level Session C does not inherit Session B's owned mission");
+    assert.equal(textC.includes("PGS secret branch"), false, "new Session C never sees Mission B tasks");
+
+    // Subagent of Session B (parentID = "ses_b") DOES inherit Mission B
+    const evtSubB = sessFix.contextEvent({ sessionID: "ses_sub_b" });
+    await sessFix.hooks.get("context")(evtSubB);
+    const textSubB = evtSubB.system
+      .map((b) => (typeof b?.text === "string" ? b.text : ""))
+      .join("\n");
+    assert.ok(textSubB.includes(missionB.id), "subagent inherits parent session's bound mission");
+    assert.ok(textSubB.includes("pgs.example"), "subagent sees parent mission entities");
+    assert.ok(textSubB.includes("PGS secret branch"), "subagent sees parent mission tasks");
+    assert.equal(textSubB.includes("anip.example"), false, "subagent of Mission B does not leak Mission A entities");
+    assert.equal(textSubB.includes("ANIP unbound note"), false, "subagent of Mission B does not see Session A unbound tasks");
+
+    // Continuity deduplication if context hook runs twice on same event
+    await sessFix.hooks.get("context")(evtSubB);
+    assert.equal(
+      evtSubB.system.filter((b) => typeof b?.text === "string" && b.text.startsWith("Continuity.")).length,
+      1,
+      "Continuity block is replaced rather than duplicated across double context hook runs",
+    );
+    ks2.close();
+    ps2.close();
+  } finally {
+    await unloadPlugins();
+    if (prevStateRoot === undefined) delete process.env.HARNESS_STATE_ROOT;
+    else process.env.HARNESS_STATE_ROOT = prevStateRoot;
+    fs.rmSync(isoSessWs, { recursive: true, force: true });
+  }
+
   store.close();
   await unloadPlugins();
   fs.rmSync(workspace, { recursive: true, force: true });

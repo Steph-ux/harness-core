@@ -235,8 +235,10 @@ function succeeded(event: any): boolean {
     if (typeof output.exit === "number" && output.exit !== 0) return false;
   }
   if (metadata.exit === 0) return true;
-  const match = /Exited with code (\d+)/.exec(outputText(event.result));
-  if (match && Number(match[1]) !== 0) return false;
+  if (["shell", "bash", "cyber_process"].includes(String(event.tool ?? "").toLowerCase())) {
+    const match = /Exited with code (\d+)/.exec(outputText(event.result));
+    if (match && Number(match[1]) !== 0) return false;
+  }
   return true;
 }
 
@@ -260,20 +262,20 @@ export default {
         return await import(filePath);
       }
     };
-    const { KnowledgeStore } = await import(
-      path.join(coreRoot(), "src", "store.ts")
+    const { KnowledgeStore } = await importFresh(
+      path.join(coreRoot(), "src", "store.ts"),
     );
-    const { TaskStore } = await import(
-      path.join(coreRoot(), "src", "tasks.ts")
+    const { TaskStore } = await importFresh(
+      path.join(coreRoot(), "src", "tasks.ts"),
     );
-    const { observationId } = await import(
-      path.join(coreRoot(), "src", "observation-id.ts")
+    const { observationId } = await importFresh(
+      path.join(coreRoot(), "src", "observation-id.ts"),
     );
-    const { assertPlainPath, hash, redactText, scopeFor } = await import(
-      path.join(coreRoot(), "src", "util.ts")
+    const { assertPlainPath, hash, redactText, scopeFor } = await importFresh(
+      path.join(coreRoot(), "src", "util.ts"),
     );
-    const { operatorContext } = await import(
-      path.join(coreRoot(), "src", "context.ts")
+    const { operatorContext } = await importFresh(
+      path.join(coreRoot(), "src", "context.ts"),
     );
     const {
       LEARNED_MARKER,
@@ -289,9 +291,9 @@ export default {
       lessonPrompt,
       parseLessonProposal,
       publishToolImprovements,
-    } = await import(path.join(coreRoot(), "src", "lessons.ts"));
-    const { capsule, capsuleText, closingGate, GATE_MARKER } = await import(
-      path.join(coreRoot(), "src", "capsule.ts")
+    } = await importFresh(path.join(coreRoot(), "src", "lessons.ts"));
+    const { capsule, capsuleText, closingGate, GATE_MARKER } = await importFresh(
+      path.join(coreRoot(), "src", "capsule.ts"),
     );
     const {
       InvestigationStore,
@@ -302,21 +304,24 @@ export default {
       directives,
       investigationBlock,
       INVESTIGATION_MARKER,
-    } = await import(path.join(coreRoot(), "src", "investigation.ts"));
+    } = await importFresh(path.join(coreRoot(), "src", "investigation.ts"));
     const routingMod = await importFresh(
       path.join(coreRoot(), "src", "routing.ts"),
     );
     const { ROUTES, routeFor, enforcedSkillGroupsFor, requestText, ROUTER_MARKER } =
       routingMod;
-    const resolveEnforcedSkillGroups =
-      typeof enforcedSkillGroupsFor === "function"
-        ? enforcedSkillGroupsFor
-        : (text: string): string[][] => {
-            const matched = routeFor(text, 6);
-            return Array.isArray(matched?.required) && matched.required.length
-              ? [matched.required]
-              : [];
-          };
+    const resolveEnforcedSkillGroups = (
+      text: string,
+      opts?: { ignoreLengthNoise?: boolean },
+    ): string[][] => {
+      if (typeof enforcedSkillGroupsFor === "function") {
+        return enforcedSkillGroupsFor(text, opts);
+      }
+      const matched = routeFor(text, 6);
+      return Array.isArray(matched?.required) && matched.required.length
+        ? [matched.required]
+        : [];
+    };
     const {
       DEFAULT_DEADLINE_MS,
       MAX_DEADLINE_MS,
@@ -328,41 +333,41 @@ export default {
       readTrace,
       spawnTraced,
       stopProcess,
-    } = await import(path.join(coreRoot(), "src", "process.ts"));
-    const { GLOBAL_SCOPE, SkillUpdater } = await import(
-      path.join(coreRoot(), "src", "skills.ts")
+    } = await importFresh(path.join(coreRoot(), "src", "process.ts"));
+    const { GLOBAL_SCOPE, SkillUpdater } = await importFresh(
+      path.join(coreRoot(), "src", "skills.ts"),
     );
-    const { ToolRegistry } = await import(
-      path.join(coreRoot(), "src", "tool-registry.ts")
+    const { ToolRegistry } = await importFresh(
+      path.join(coreRoot(), "src", "tool-registry.ts"),
     );
-    const { identifyToolGaps } = await import(
-      path.join(coreRoot(), "src", "tool-gap.ts")
+    const { identifyToolGaps } = await importFresh(
+      path.join(coreRoot(), "src", "tool-gap.ts"),
     );
-    const { PlatformStore } = await import(
-      path.join(coreRoot(), "src", "platform-store.ts")
+    const { PlatformStore } = await importFresh(
+      path.join(coreRoot(), "src", "platform-store.ts"),
     );
-    const { OSV_ECOSYSTEMS, summarizeOsv } = await import(
-      path.join(coreRoot(), "src", "osv.ts")
+    const { OSV_ECOSYSTEMS, summarizeOsv } = await importFresh(
+      path.join(coreRoot(), "src", "osv.ts"),
     );
-    const { enrichCveResults, multiSourceLookup, queryCisaKev } = await import(
-      path.join(coreRoot(), "src", "cve-sources.ts")
+    const { enrichCveResults, multiSourceLookup, queryCisaKev } = await importFresh(
+      path.join(coreRoot(), "src", "cve-sources.ts"),
     );
     const {
       detectPromptInjection,
       fenceUntrusted,
       stripInvisibleChars,
     } = await importFresh(path.join(coreRoot(), "src", "untrusted.ts"));
-    const { assetSteps } = await import(
-      path.join(coreRoot(), "src", "coverage-roles.ts")
+    const { assetSteps } = await importFresh(
+      path.join(coreRoot(), "src", "coverage-roles.ts"),
     );
-    const { planIngest } = await import(
-      path.join(coreRoot(), "src", "osint-ingest.ts")
+    const { planIngest } = await importFresh(
+      path.join(coreRoot(), "src", "osint-ingest.ts"),
     );
-    const { COVERAGE_PROFILES, coverageContract, coverageProfile, detectCoverageProfile } = await import(
-      path.join(coreRoot(), "src", "coverage-profiles.ts")
+    const { COVERAGE_PROFILES, coverageContract, coverageProfile, detectCoverageProfile } = await importFresh(
+      path.join(coreRoot(), "src", "coverage-profiles.ts"),
     );
-    const { techniqueCard, techniqueCards, techniqueGaps } = await import(
-      path.join(coreRoot(), "src", "techniques.ts")
+    const { techniqueCard, techniqueCards, techniqueGaps } = await importFresh(
+      path.join(coreRoot(), "src", "techniques.ts"),
     );
     const {
       assertNotRoot,
@@ -371,13 +376,13 @@ export default {
       isFramed,
       selectWindow,
       selectWindowById,
-    } = await import(path.join(coreRoot(), "src", "capture.ts"));
-    const { DEFAULT_CONFIG, configuredMaxParallel } = await import(
-      path.join(coreRoot(), "src", "types.ts")
+    } = await importFresh(path.join(coreRoot(), "src", "capture.ts"));
+    const { DEFAULT_CONFIG, configuredMaxParallel } = await importFresh(
+      path.join(coreRoot(), "src", "types.ts"),
     );
     // The location of the shared store is the core's, not the plugin's.
-    const { stateRoot: sharedStateRoot } = await import(
-      path.join(coreRoot(), "src", "paths.ts")
+    const { stateRoot: sharedStateRoot } = await importFresh(
+      path.join(coreRoot(), "src", "paths.ts"),
     );
     stateDir = sharedStateRoot;
 
@@ -397,8 +402,8 @@ export default {
     );
     // The commands the harness owns, and the trace they leave.
     const processes = new ProcessRegistry(stateRoot());
-    const { EngagementWorkflow } = await import(
-      path.join(coreRoot(), "src", "engagement-workflow.ts")
+    const { EngagementWorkflow } = await importFresh(
+      path.join(coreRoot(), "src", "engagement-workflow.ts"),
     );
     const workflow = new EngagementWorkflow(stateRoot(), platform, knowledge);
 
@@ -470,11 +475,11 @@ export default {
         ).exec(rawId);
         if (match?.[1]) rawNs = match[1];
       }
+      rawNs = rawNs.replace(/^(?:tools|default)\./i, "").trim();
       if (rawNs && !/^(?:tools|default)$/i.test(rawNs)) {
         if (!rawName) return rawNs;
         if (
           rawName.startsWith(`${rawNs}.`) ||
-          rawName.startsWith(`${rawNs}_`) ||
           rawName.startsWith(`mcp__${rawNs}__`)
         ) {
           return rawName;
@@ -503,6 +508,7 @@ export default {
     // The sessions whose lessons were already extracted, and the ones being
     // extracted now.
     const lessonChecked = new Map<string, number>();
+    const lessonFailures = new Map<string, number>();
     let lessonRunning = false;
     let lastActiveScope: string | undefined;
 
@@ -742,6 +748,15 @@ export default {
       const scope = scopeFor(directory);
       scopeCache.set(sessionID, scope);
       sessionCwd.set(sessionID, directory);
+      const rawParent =
+        found?.parentID ??
+        found?.parentId ??
+        found?.parent_id ??
+        found?.info?.parentID;
+      directParentCache.set(
+        sessionID,
+        typeof rawParent === "string" ? rawParent.trim() : "",
+      );
       if (opts?.touchLastActive !== false) lastActiveScope = scope;
       return scope;
     }
@@ -927,6 +942,71 @@ export default {
       return storedID;
     }
 
+    const directParentCache = new Map<string, string>();
+    const parentSessionCache = new Map<string, string[]>();
+    async function parentSessionIdsOf(sessionID: string): Promise<string[]> {
+      const cached = parentSessionCache.get(sessionID);
+      if (cached) return cached;
+      const parents: string[] = [];
+      let current = sessionID;
+      for (let hop = 0; hop < 4; hop += 1) {
+        try {
+          let parent = directParentCache.get(current);
+          if (parent === undefined) {
+            if (typeof ctx?.session?.get !== "function") break;
+            const doc = await ctx.session.get({ sessionID: current });
+            const rawParent =
+              doc?.parentID ??
+              doc?.parentId ??
+              doc?.parent_id ??
+              doc?.info?.parentID;
+            parent = typeof rawParent === "string" ? rawParent.trim() : "";
+            directParentCache.set(current, parent);
+          }
+          if (!parent || parent === current || parents.includes(parent)) break;
+          parents.push(parent);
+          current = parent;
+        } catch {
+          break;
+        }
+      }
+      parentSessionCache.set(sessionID, parents);
+      return parents;
+    }
+
+    async function resolveSessionMission(scope: string, sessionID?: string) {
+      const sid = typeof sessionID === "string" ? sessionID.trim() : "";
+      if (!sid) return platform.active(scope);
+      const direct = platform.boundMission(scope, sid);
+      if (direct) return direct;
+      const proofSessionID = ensureSession(sid, scope);
+      const parentSessionIds = await parentSessionIdsOf(sid);
+      let sessionObsIds: string[] = [];
+      let sessionEarliestObsMs: number | undefined;
+      try {
+        const obs = knowledge.observationsForSession(proofSessionID, scope, 50);
+        sessionObsIds = obs
+          .map((item: any) => item?.id)
+          .filter((id: unknown): id is string => typeof id === "string");
+        for (const item of obs) {
+          const ts = Date.parse(String(item?.timestamp ?? ""));
+          if (
+            Number.isFinite(ts) &&
+            (sessionEarliestObsMs === undefined || ts < sessionEarliestObsMs)
+          ) {
+            sessionEarliestObsMs = ts;
+          }
+        }
+      } catch {
+        /* Fresh session with no prior observations. */
+      }
+      return platform.activeForSession(scope, sid, {
+        parentSessionIds,
+        sessionEarliestObsMs,
+        sessionObsIds,
+      });
+    }
+
     if (typeof ctx.event?.subscribe === "function")
       void (async () => {
         try {
@@ -1013,7 +1093,9 @@ export default {
         // running step list and the observations that close it, so a resumed
         // session finds the exact state instead of a narration about it.
         const proofSessionID = ensureSession(event.sessionID, scope);
-        const mission = platform.active(scope, event.sessionID);
+        const mission = await resolveSessionMission(scope, event.sessionID);
+        const otherMissionActive = !mission && Boolean(platform.active(scope));
+        const taskMissionId = mission?.id ?? (otherMissionActive ? null : undefined);
         const isolated = Boolean(
           mission && platform.hasPriorMissions(scope, mission.id),
         );
@@ -1024,6 +1106,22 @@ export default {
           const ts = Date.parse(String(timestamp ?? ""));
           return Number.isFinite(ts) && ts >= missionCutoff;
         };
+        const missionOwners = mission
+          ? platform.sessionsForMission(scope, mission.id)
+          : [];
+        const missionSessionIds = mission
+          ? [
+              ...new Set([
+                event.sessionID,
+                proofSessionID,
+                ...missionOwners.flatMap((sid) => {
+                  const cached = registered.get(`${sid}\0${scope}`);
+                  return cached && cached !== sid ? [sid, cached] : [sid];
+                }),
+              ]),
+            ]
+          : [event.sessionID, proofSessionID];
+        const allowedSessionSet = new Set(missionSessionIds);
         let missionFindings:
           | { id: string; title: string; severity: string; status: string }[]
           | undefined;
@@ -1049,16 +1147,17 @@ export default {
         const invNowMs = Date.now();
         let invState: any;
         let invSummary: any;
+        let invTasks: any[] = [];
         try {
           investigation.tick(scope, invNowMs, mission?.id);
           const explicitCov = investigation.coverageSummary(scope, mission?.id);
-          const tasks = taskStore.list(scope, mission?.id);
-          const coverage = mergedCoverageSummary(explicitCov, tasks);
+          invTasks = taskStore.list(scope, taskMissionId);
+          const coverage = mergedCoverageSummary(explicitCov, invTasks);
           invState = assembleInvestigation({
             observations: knowledge
               .observationsForSession(proofSessionID, scope, 30)
               .filter((o: any) => afterCutoff(o?.timestamp)),
-            tasks,
+            tasks: invTasks,
             hypotheses: investigation.hypotheses(scope, mission?.id),
             findings: allMissionFindings,
             coverage,
@@ -1076,9 +1175,41 @@ export default {
           | { type: string; count: number; sample: string[] }[]
           | undefined;
         try {
-          const rawEntities = platform
-            .entities(scope, { limit: 60 })
-            .filter((ent: any) => afterCutoff(ent?.updated));
+          const allowedObsIds = new Set<string>();
+          for (const f of allMissionFindings) {
+            for (const eid of f?.evidence ?? []) {
+              if (typeof eid === "string") allowedObsIds.add(eid);
+            }
+          }
+          for (const t of invTasks) {
+            for (const eid of t?.evidence ?? []) {
+              if (typeof eid === "string") allowedObsIds.add(eid);
+            }
+          }
+          for (const sid of allowedSessionSet) {
+            try {
+              for (const obs of knowledge.observationsForSession(sid, scope, 200)) {
+                if (!afterCutoff(obs?.timestamp)) continue;
+                if (typeof obs?.id === "string") allowedObsIds.add(obs.id);
+              }
+            } catch {
+              /* Session may have no recorded observations yet. */
+            }
+          }
+          const rawEntities = (mission || !platform.active(scope))
+            ? platform
+                .entities(scope, { limit: 60 })
+                .filter((ent: any) => {
+                  const entObs = Array.isArray(ent?.observationIds)
+                    ? ent.observationIds
+                    : [];
+                  if (allowedObsIds.size > 0 && entObs.length > 0) {
+                    return entObs.some((oid: string) => allowedObsIds.has(oid));
+                  }
+                  if (isolated && missionOwners.length > 0) return false;
+                  return afterCutoff(ent?.updated);
+                })
+            : [];
           if (rawEntities.length) {
             const grouped = new Map<string, { count: number; sample: string[] }>();
             for (const ent of rawEntities) {
@@ -1103,6 +1234,11 @@ export default {
           findings: missionFindings,
           entities: entitySummary,
           maxParallel: configuredMaxParallel(),
+          missionSessionIds:
+            (mission && (isolated || missionOwners.length > 0)) || otherMissionActive
+              ? missionSessionIds
+              : undefined,
+          unboundTasksOnly: otherMissionActive,
           mission: mission
             ? {
                 id: mission.id,
@@ -1121,6 +1257,7 @@ export default {
           workflow: mission ? workflow.status(scope, mission.id) : undefined,
           approvals: platform
             .approvals(scope, "pending", 20, mission?.id)
+            .filter((ap: any) => Boolean(mission || !ap?.missionId))
             .map(({ id, action, justification }: any) => ({
               id,
               action: action.slice(0, 200),
@@ -1128,11 +1265,25 @@ export default {
             })),
           processes: processes
             .withStatus(scope)
-            .filter(
-              (entry) =>
-                ["running", "unknown"].includes(entry.status) &&
-                afterCutoff(entry.startedAt),
-            )
+            .filter((entry) => {
+              if (!["running", "unknown"].includes(entry.status)) return false;
+              if (entry.missionId) {
+                return Boolean(mission && entry.missionId === mission.id);
+              }
+              if (mission) {
+                if (
+                  missionOwners.length > 0 &&
+                  entry.sessionId &&
+                  !allowedSessionSet.has(entry.sessionId)
+                ) {
+                  return false;
+                }
+                return afterCutoff(entry.startedAt);
+              }
+              return entry.sessionId
+                ? allowedSessionSet.has(entry.sessionId)
+                : !platform.active(scope);
+            })
             .map((entry) => ({
               id: entry.id,
               command: entry.command.slice(0, 500),
@@ -1151,6 +1302,13 @@ export default {
         const continuity = capsuleText(state);
 
         if (continuity) {
+          const existingContinuity = event.system.findIndex(
+            (block: any) =>
+              typeof block?.text === "string" &&
+              block.text.startsWith("Continuity."),
+          );
+          if (existingContinuity >= 0)
+            event.system.splice(existingContinuity, 1);
           const at = event.system.findIndex(
             (block: any) =>
               typeof block?.text === "string" &&
@@ -1468,17 +1626,21 @@ export default {
                         sessionID,
                         error: String(error).slice(0, 300),
                       });
-                      // A model-not-found or provider error is permanent: mark
-                      // the session as extracted so pendingLessons stops
-                      // retrying it on every turn.
+                      const snap = sessionSnapshot(scope, sessionID);
+                      const failKey = `${scope}\0${sessionID}\0${snap.digest}`;
+                      const failCount = (lessonFailures.get(failKey) ?? 0) + 1;
+                      lessonFailures.set(failKey, failCount);
+                      // A model-not-found, geo-blocked, or repeated permanent error stops
+                      // retrying the same session digest on every turn.
                       if (
-                        /model.not.found|provider.*not.*configured|no model can serve/i.test(
+                        failCount >= 3 ||
+                        /model.not.found|provider.*not.*configured|no model can serve|not available in your (?:country|region)|geo.?block|forbidden|unauthorized|permission denied|insufficient_quota|quota exceeded|billing/i.test(
                           String(error),
                         )
                       ) {
                         knowledge.audit(scope, "lessons.extracted", {
                           sessionID,
-                          digest: sessionSnapshot(scope, sessionID).digest,
+                          digest: snap.digest,
                           skipped: String(error).slice(0, 200),
                         });
                       }
@@ -1634,14 +1796,14 @@ export default {
       }
     });
 
-    const { addWorkflowTools } = await import(
-      path.join(coreRoot(), "opencode", "workflow-tools.ts")
+    const { addWorkflowTools } = await importFresh(
+      path.join(coreRoot(), "opencode", "workflow-tools.ts"),
     );
-    const { addLedgerTools, exportCoverageMaps, seedCoverageProfile } = await import(
-      path.join(coreRoot(), "opencode", "ledger-tools.ts")
+    const { addLedgerTools, exportCoverageMaps, seedCoverageProfile } = await importFresh(
+      path.join(coreRoot(), "opencode", "ledger-tools.ts"),
     );
-    const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await import(
-      path.join(coreRoot(), "opencode", "task-rpc-contract.ts")
+    const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await importFresh(
+      path.join(coreRoot(), "opencode", "task-rpc-contract.ts"),
     );
     let disposeTaskRpc: { dispose?: () => Promise<void> | void } | undefined;
     if (typeof ctx?.rpc?.register === "function") {
@@ -1665,15 +1827,16 @@ export default {
             }
           }
           if (!scope) scope = scopeFor(instanceCwd);
-          const mission = platform.active(scope, sid);
+          const mission = await resolveSessionMission(scope, sid);
           return { scope, mission };
         };
         disposeTaskRpc = await ctx.rpc.register(def, {
           snapshot: async (input?: { sessionId?: string | null }) => {
             const { scope, mission } = await resolveRpcScopeMission(input);
-            const missionId = mission?.id;
-            const tasks = taskStore.list(scope, missionId);
-            const tree = taskStore.tree(scope, missionId);
+            const taskMissionId =
+              mission?.id ?? (platform.active(scope) ? null : undefined);
+            const tasks = taskStore.list(scope, taskMissionId);
+            const tree = taskStore.tree(scope, taskMissionId);
             const root = mission
               ? platform.missionRoot(scope, mission.id)
               : undefined;
@@ -1776,7 +1939,7 @@ export default {
               scope, input.query ?? "", await hostTools(), input.offset, input.limit, input.refresh === true,
             )) };
           if (action === "knowledge-search") {
-            const { searchReference } = await import(path.join(coreRoot(), "src", "reference-search.ts"));
+            const { searchReference } = await importFresh(path.join(coreRoot(), "src", "reference-search.ts"));
             return { content: JSON.stringify(searchReference(input.query, input.limit)) };
           }
           if (action === "plan") {
@@ -1788,8 +1951,8 @@ export default {
             return { content: JSON.stringify(gaps) };
           }
           if (action === "ensure") {
-            const { ensureMany } = await import(
-              path.join(coreRoot(), "src", "installable.ts")
+            const { ensureMany } = await importFresh(
+              path.join(coreRoot(), "src", "installable.ts"),
             );
             const names: string[] = Array.isArray(input.names)
               ? input.names.slice(0, 10).map(String)
@@ -2309,6 +2472,8 @@ export default {
 
       addLedgerTools(editor, {
         scopeOf,
+        ensureSession,
+        resolveSessionMission,
         taskStore,
         platform,
         knowledge,
@@ -2327,7 +2492,7 @@ export default {
       editor.add({
         name: "cyber_mission",
         description:
-          "Drive an engagement: declare its scope, have it approved, take the stages in order and record what each one produced. The scope is a gate: nothing is dispatched before the operator approves it. If the operator introduces a new unrelated target while a prior mission is still open, call action=create directly to switch the active mission cleanly (the prior mission stays preserved).",
+          "Drive an engagement: create, list existing missions in scope, approve scope, claim/finish stages in order, resume an open mission, reopen a closed/completed mission for a follow-up pass, or close it. The scope is a gate: nothing is dispatched before the operator approves it. If the operator introduces a new unrelated target while a prior mission is still open, call action=create directly to switch the active mission cleanly (the prior mission stays preserved).",
         input: {
           type: "object",
           properties: {
@@ -2335,6 +2500,7 @@ export default {
               type: "string",
               enum: [
                 "create",
+                "list",
                 "status",
                 "approve-scope",
                 "claim",
@@ -2343,6 +2509,7 @@ export default {
                 "resume",
                 "retry",
                 "reopen-validation",
+                "reopen",
                 "close",
               ],
               description: "What to do with the engagement.",
@@ -2350,7 +2517,14 @@ export default {
             id: {
               type: "string",
               description:
-                "The mission id. The active mission is used when it is absent.",
+                "The mission id. Omit for list, or to use this session's bound mission.",
+            },
+            limit: {
+              type: "integer",
+              minimum: 1,
+              maximum: 100,
+              description:
+                "Maximum number of missions to return, for list (default 25).",
             },
             title: {
               type: "string",
@@ -2368,12 +2542,13 @@ export default {
             },
             reason: {
               type: "string",
-              description: "Why a completed validation must be reopened.",
+              description:
+                "Why validation/mission must be reopened or why the engagement is closed.",
             },
             node: {
               type: "string",
               description:
-                'The stage to take or to close, for claim and finish. Standard stages in order: recon, enumeration, analysis, validation, evidence, report (scope-validation is approved via approve-scope). There is no stage named "verification"; use "validation".',
+                'The stage to claim, finish, retry, or reopen from. Standard stages in order: recon, enumeration, analysis, validation, evidence, report (scope-validation is approved via approve-scope). There is no stage named "verification"; use "validation".',
             },
             owner: {
               type: "string",
@@ -2470,9 +2645,37 @@ export default {
             }
             return { content: JSON.stringify(createdMission) };
           }
-          const id = input.id ?? platform.active(scope, context.sessionID)?.id;
+          if (input.action === "list") {
+            const current = await resolveSessionMission(scope, context.sessionID);
+            const missions = platform
+              .listMissions(scope, input.limit ?? 25)
+              .map((m: any) => ({
+                ...m,
+                activeForSession: m.id === current?.id,
+              }));
+            return {
+              content: JSON.stringify({
+                activeMissionId: current?.id ?? null,
+                missions,
+              }),
+            };
+          }
+          const id =
+            input.id ??
+            (await resolveSessionMission(scope, context.sessionID))?.id;
           if (!id) throw new Error("a mission id is required");
-          if (input.action === "status")
+          const bindIfOpen = () => {
+            if (typeof context?.sessionID === "string" && context.sessionID.trim()) {
+              try {
+                if (platform.mission(scope, id).state !== "CLOSED") {
+                  platform.bindSessionMission(scope, context.sessionID, id);
+                }
+              } catch {
+                /* Binding is best-effort for active engagements. */
+              }
+            }
+          };
+          if (input.action === "status") {
             return {
               content: JSON.stringify({
                 mission: platform.mission(scope, id),
@@ -2480,10 +2683,12 @@ export default {
                 checkpoints: platform.checkpoints(scope, id),
               }),
             };
+          }
           if (input.action === "approve-scope") {
             // The scope gate. It is closed until the operator opens it.
             await assertOperatorDecision(ctx, context, `approve-scope:${id}`);
             platform.approveScope(scope, id);
+            bindIfOpen();
             return { content: JSON.stringify(platform.mission(scope, id)) };
           }
           if (input.action === "reopen-validation") {
@@ -2491,7 +2696,9 @@ export default {
               throw new Error("Reopening validation needs a reason");
             const current = platform.mission(scope, id);
             if (
-              current.nodes.some((n) => n.state === "RUNNING") ||
+              current.nodes.some(
+                (n) => n.state === "RUNNING" || n.state === "WAITING_APPROVAL",
+              ) ||
               !current.nodes.some(
                 (n) => n.id === "validation" && n.state === "COMPLETED",
               )
@@ -2502,6 +2709,7 @@ export default {
               context,
               `reopen-validation:${id}`,
             );
+            bindIfOpen();
             return {
               content: JSON.stringify(
                 platform.reopenValidation(
@@ -2512,6 +2720,49 @@ export default {
                 ),
               ),
             };
+          }
+          if (input.action === "reopen") {
+            if (!input.reason?.trim())
+              throw new Error("Reopening a mission needs a reason");
+            const current = platform.mission(scope, id);
+            if (
+              current.nodes.some(
+                (n) => n.state === "RUNNING" || n.state === "WAITING_APPROVAL",
+              )
+            )
+              throw new Error(
+                "Mission has running or waiting-approval work; inspect effects before reopening",
+              );
+            if (input.node !== undefined) {
+              if (input.node === "scope-validation")
+                throw new Error("scope-validation cannot be reopened");
+              if (!current.nodes.some((n) => n.id === input.node))
+                throw new Error(
+                  `Unknown stage "${String(input.node).slice(0, 128)}"`,
+                );
+            } else if (
+              current.state !== "CLOSED" &&
+              current.state !== "COMPLETED"
+            ) {
+              throw new Error(
+                "Mission is already open; use action=resume to switch to it, or pass node to reset from a completed stage",
+              );
+            }
+            await assertOperatorDecision(ctx, context, `reopen-mission:${id}`);
+            const reopened = platform.reopenMission(
+              scope,
+              id,
+              input.reason,
+              `operator:${context.sessionID}`,
+              input.node,
+            );
+            if (
+              typeof context?.sessionID === "string" &&
+              context.sessionID.trim()
+            ) {
+              platform.bindSessionMission(scope, context.sessionID, id);
+            }
+            return { content: JSON.stringify(reopened) };
           }
           if (input.action === "close") {
             // Ending an engagement is an operator decision, and it is a
@@ -2534,45 +2785,47 @@ export default {
             return { content: JSON.stringify(resumed) };
           }
           if (!input.node) throw new Error("the stage is required");
-          if (input.action === "retry")
+          if (input.action === "retry") {
+            bindIfOpen();
             return {
               content: JSON.stringify(platform.retry(scope, id, input.node)),
             };
+          }
           if (input.action === "claim") {
             if (!input.owner)
               throw new Error("the owner of the stage is required");
+            const lease = platform.claim(
+              scope,
+              id,
+              input.node,
+              input.owner,
+              input.findingIds ?? [],
+            );
+            bindIfOpen();
             return {
-              content: JSON.stringify(
-                platform.claim(
-                  scope,
-                  id,
-                  input.node,
-                  input.owner,
-                  input.findingIds ?? [],
-                ),
-              ),
+              content: JSON.stringify(lease),
             };
           }
           if (!input.lease)
             throw new Error("the lease is required to close a stage");
           if (!input.results?.length)
             throw new Error("closing a stage needs what it produced");
+          const finished = platform.finish(
+            scope,
+            id,
+            input.node,
+            input.lease,
+            input.results.map((result: any) => ({
+              role: result.role,
+              status: result.status,
+              summary: result.summary,
+              evidence: result.evidence ?? [],
+              observationIds: result.observationIds ?? [],
+            })),
+          );
+          bindIfOpen();
           return {
-            content: JSON.stringify(
-              platform.finish(
-                scope,
-                id,
-                input.node,
-                input.lease,
-                input.results.map((result: any) => ({
-                  role: result.role,
-                  status: result.status,
-                  summary: result.summary,
-                  evidence: result.evidence ?? [],
-                  observationIds: result.observationIds ?? [],
-                })),
-              ),
-            ),
+            content: JSON.stringify(finished),
           };
         },
       });
@@ -2860,7 +3113,9 @@ export default {
               ]
                 .filter((value: unknown) => typeof value === "string")
                 .join("\n");
-              const findingEnforced = resolveEnforcedSkillGroups(findingText);
+              const findingEnforced = resolveEnforcedSkillGroups(findingText, {
+                ignoreLengthNoise: true,
+              });
               const rawGroups = [
                 ...(routedRequiredGroups.get(context.sessionID) ?? []),
                 ...findingEnforced,
@@ -2923,6 +3178,13 @@ export default {
               sources: input.sources ?? [],
               checks: input.checks ?? [],
             });
+            if (typeof context?.sessionID === "string" && context.sessionID.trim()) {
+              try {
+                platform.bindSessionMission(scope, context.sessionID, input.missionId);
+              } catch {
+                /* Binding stays best-effort if mission is already closed. */
+              }
+            }
             const verificationWarnings: string[] = [];
             if (!created.sources.length)
               verificationWarnings.push(
@@ -3065,7 +3327,7 @@ export default {
             }
             if (!stat.isFile() || stat.size < 1 || stat.size > 5000000)
               throw new Error("Invalid dump size");
-            const mission = platform.active(scope, context.sessionID),
+            const mission = await resolveSessionMission(scope, context.sessionID),
               root = mission
                 ? platform.missionRoot(scope, mission.id)
                 : undefined;
@@ -3223,12 +3485,14 @@ export default {
                 await ctx.session.get({ sessionID: context.sessionID }),
               ) ??
               instanceCwd;
+            const activeProcMission = await resolveSessionMission(scope, context.sessionID);
             const record = processes.prepare(
               scope,
               context.sessionID,
               command,
               cwd,
               seconds * 1000,
+              activeProcMission?.id,
             );
             const started = spawnTraced(command, {
               cwd,
@@ -3428,8 +3692,8 @@ export default {
 
       // A capture belongs to the engagement that owns it. Without a declared
       // root, it keeps the historical location under the harness state.
-      const captureRoot = (scope: string, sessionId?: string) => {
-        const mission = platform.active(scope, sessionId);
+      const captureRoot = async (scope: string, sessionId?: string) => {
+        const mission = await resolveSessionMission(scope, sessionId);
         const engagement = mission
           ? platform.missionRoot(scope, mission.id)
           : undefined;
@@ -3604,6 +3868,7 @@ export default {
                 "todoread",
                 "question",
                 "task",
+                "execute",
                 "cyber_capture",
                 "cyber_tasks",
                 "cyber_finding",
@@ -3661,7 +3926,7 @@ export default {
               input.observationId,
               `${input.label ?? "evidence"}-${randomUUID().slice(0, 8)}`,
             );
-            const root = captureRoot(scope, context.sessionID);
+            const root = await captureRoot(scope, context.sessionID);
             const dest = captureDestination(root, name);
             // The image is the terminal view of the recorded trace: the command
             // and its output. Provenance stays in the audit link, not burned
@@ -3723,7 +3988,7 @@ export default {
               input.observationId,
               `${input.label ?? "browser"}-${randomUUID().slice(0, 8)}`,
             );
-            const root = captureRoot(scope, context.sessionID);
+            const root = await captureRoot(scope, context.sessionID);
             const dest = captureDestination(root, name);
             let isolated = false;
             let image: Buffer;
@@ -3740,7 +4005,7 @@ export default {
                 const realSrc = fs.realpathSync.native(src);
                 const normPath = (p: string) =>
                   process.platform === "win32" ? p.toLowerCase() : p;
-                const activeMission = platform.active(scope, context.sessionID);
+                const activeMission = await resolveSessionMission(scope, context.sessionID);
                 const allowedRoots = [
                   activeMission
                     ? platform.missionRoot(scope, activeMission.id)
@@ -3885,7 +4150,7 @@ export default {
             input.observationId,
             `${input.label ?? "capture"}-${randomUUID().slice(0, 8)}`,
           );
-          const root = captureRoot(scope, context.sessionID);
+          const root = await captureRoot(scope, context.sessionID);
           const dest = captureDestination(root, name);
           const capture = captureWindow(target.id, dest);
           if (!isFramed(capture, geometry)) {

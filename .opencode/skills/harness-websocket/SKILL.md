@@ -85,7 +85,7 @@ Sustained flooding, production message injection, real-user session, more than o
 
 ### Evidence ids
 
-- **Burp MCP workflow**: inspect captured WebSocket frames via `burpsuite_proxy_get_websockets` and test handshake/origin acceptance cleanly with `burpsuite_repeater_send_request` alongside a rejected foreign-origin control.
+- **Burp MCP workflow**: inspect captured WebSocket frames via `tools.burpsuite.proxy_get_websockets` and test handshake/origin acceptance cleanly with `tools.burpsuite.repeater_send_request` alongside a rejected foreign-origin control.
 Handshake hash, positive-control body hash, CSWSH probe hash, auth-bypass hash, escalation hash. Keep origin, token presence, and action in every observation.
 
 ## Verification scenarios

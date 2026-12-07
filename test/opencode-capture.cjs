@@ -619,6 +619,20 @@ module.exports = async ({ assert, jiti, skip }) => {
       /requires an execution or external tool observation/,
       "internal skill load observation is refused by evidence capture",
     );
+    const execObsId = observationId("ses_cap", "call-execute-fake");
+    await fixture.hooks.get("execute.after")({
+      tool: "execute",
+      sessionID: "ses_cap",
+      id: "call-execute-fake",
+      input: { code: 'return "fake poc"' },
+      status: "completed",
+      result: { content: "fake poc" },
+    });
+    await assert.rejects(
+      () => call({ action: "evidence", observationId: execObsId }),
+      /requires an execution or external tool observation/,
+      "raw execute observation is refused by evidence capture",
+    );
 
     await assert.rejects(
       () =>

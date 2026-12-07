@@ -84,7 +84,7 @@ const POST_EXPLOIT_TOOLS = new Set([
 
 const REPORT_TOOLS = new Set([
   "cyber_report", "cyber_verification", "cyber_capitalise", "cyber_cleanup",
-  "rapports-cyber", "capitaliser-cyber",
+  "harness:verification", "rapports-cyber", "capitaliser-cyber",
 ]);
 
 // ---------------------------------------------------------------------------
@@ -112,22 +112,22 @@ export function classifyToolPhase(tool: string): OffensivePhase | null {
   if (ENUMERATE_TOOLS.has(name)) return "enumerate";
   if (RECON_TOOLS.has(name)) return "recon";
   if (/^impacket-[a-z0-9_-]+$/i.test(name)) return "exploit";
-  if (/(?:^|__)maltego[._]/i.test(name)) return "recon";
-  if (/(?:^|__)burpsuite[._](?:sitemap|scope|spider)/i.test(name)) return "recon";
+  if (/(?:^|__)maltego(?:__|[._])/i.test(name)) return "recon";
+  if (/(?:^|__)burpsuite(?:__|[._])(?:sitemap|scope|spider)/i.test(name)) return "recon";
   if (
-    /(?:^|__)burpsuite[._](?:repeater|intruder|start_scan|collaborator|scanner|burp_send_to_repeater|burp_send_to_intruder)/i.test(
+    /(?:^|__)burpsuite(?:__|[._])(?:repeater|intruder|start_scan|collaborator|scanner|burp_send_to_repeater|burp_send_to_intruder)/i.test(
       name,
     )
   )
     return "exploit";
   if (
-    /(?:^|__)(?:burpsuite|chrome-devtools|playwright|rea|ghidra|craft-anything)[._]/i.test(
+    /(?:^|__)(?:burpsuite|chrome-devtools|playwright|rea|ghidra|craft-anything|cloudflare)(?:__|[._])/i.test(
       name,
     )
   )
     return "enumerate";
   if (
-    /(?:^|__)ssh-mcp[._]/i.test(name) ||
+    /(?:^|__)ssh-mcp(?:__|[._])/i.test(name) ||
     /^ssh_(?:exec|tunnel|sftp|session|job|network|server)$/i.test(name)
   )
     return "post-exploit";

@@ -139,7 +139,7 @@ module.exports = async ({ assert, jiti }) => {
     const body = read(skill) ?? "";
     assert.match(
       body,
-      /burpsuite_(?:repeater_send_request|get_proxy_history|collaborator_generate_payload|intruder_start_attack|proxy_get_websockets)/,
+      /burpsuite\.(?:repeater_send_request|get_proxy_history|collaborator_generate_payload|intruder_start_attack|proxy_get_websockets)/,
       `${skill} documents Burp MCP workflow`,
     );
   }

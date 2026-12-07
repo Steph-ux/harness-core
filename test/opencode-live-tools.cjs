@@ -556,6 +556,53 @@ module.exports = async ({ assert, jiti }) => {
         /tools\.<server>\.<tool>\(\.\.\.\) \(or tools\["<server>"\]\.<tool>\(\.\.\.\)/,
         "context header documents tools.<server>.<tool> and hyphenated bracket syntax",
       );
+
+      // Underscore MCP server names, built-in snake_case tools not stealing reserved slots,
+      // 2-letter CLI names (az, nc), hyphenated synonyms (ssh-mcp, evil-winrm), and optional tool-paths resilience.
+      const mixedTools = [
+        { name: "read_file", description: "Read local file" },
+        { name: "apply_patch", description: "Apply code patch" },
+        { name: "edit_file", description: "Edit local file" },
+        { name: "find_files", description: "Find workspace files" },
+        { name: "mcp__ssh_mcp__ssh_exec", description: "Execute SSH command via ssh-mcp" },
+        { name: "ssh_mcp.ssh_tunnel", description: "Open SSH port forward tunnel" },
+        { name: "burpsuite.repeater_send_request", description: "Send Burp Repeater request" },
+        { name: "az", description: "Azure CLI" },
+        { name: "nc", description: "Netcat TCP utility" },
+        { name: "evil-winrm", description: "Windows Remote Management shell" },
+      ];
+      const mixedCtx = registry.context(scope, "recon", mixedTools);
+      assert.match(
+        mixedCtx,
+        /Active MCP servers \(2\): burpsuite\(1\), ssh_mcp\(2\)/,
+        "underscore server names count under ssh_mcp and ignore snake_case built-ins",
+      );
+      assert.ok(
+        mixedCtx.includes("burpsuite.repeater_send_request") && mixedCtx.includes("ssh_mcp"),
+        "single-occurrence built-ins never crowd out real MCP slots in reservedMcp",
+      );
+      assert.equal(
+        registry.discover(scope, "az", mixedTools).tools.some((t) => t.name === "az"),
+        true,
+        "2-letter security CLI az is discoverable",
+      );
+      assert.equal(
+        registry.discover(scope, "nc", mixedTools).tools.some((t) => t.name === "nc"),
+        true,
+        "2-letter security CLI nc is discoverable",
+      );
+      assert.equal(
+        registry.discover(scope, "tunnel", mixedTools).tools.some((t) => t.name.includes("ssh_mcp")),
+        true,
+        "hyphenated synonym ssh-mcp matches tunnel query",
+      );
+      const toolPathsFile = path.join(state, "tool-paths");
+      fs.writeFileSync(toolPathsFile, path.join(base, "deleted-optional-tools") + "\n");
+      assert.doesNotThrow(
+        () => registry.scan(true),
+        "stale directory listed in optional state/tool-paths does not crash discover/scan",
+      );
+      fs.rmSync(toolPathsFile, { force: true });
     } finally {
       process.env.PATH = savedPathMcp;
     }

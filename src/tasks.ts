@@ -295,13 +295,14 @@ export class TaskStore {
     return kept;
   }
 
-  private filterRows(rows: Task[], missionId?: string): Task[] {
-    return missionId === undefined
-      ? rows
-      : rows.filter((row) => row.missionId === missionId);
+  private filterRows(rows: Task[], missionId?: string | null): Task[] {
+    if (missionId === undefined) return rows;
+    if (missionId === null)
+      return rows.filter((row) => row.missionId === undefined);
+    return rows.filter((row) => row.missionId === missionId);
   }
 
-  list(scope: string, missionId?: string): Task[] {
+  list(scope: string, missionId?: string | null): Task[] {
     return this.filterRows(this.load(scope), missionId).map((row) => ({
       ...row,
       dependsOn: [...row.dependsOn],
@@ -311,7 +312,7 @@ export class TaskStore {
   /** The review packet: every task with the observations that close it. */
   review(
     scope: string,
-    missionId?: string,
+    missionId?: string | null,
   ): {
     open: Task[];
     closed: { task: Task; evidence: string[] }[];
@@ -340,7 +341,7 @@ export class TaskStore {
    * Open tasks that can start now: none of their dependencies is still open.
    * Those are the independent items, the only case where delegation pays.
    */
-  delegable(scope: string, missionId?: string): Task[] {
+  delegable(scope: string, missionId?: string | null): Task[] {
     const rows = this.filterRows(this.load(scope), missionId);
     const open = rows.filter(
       (row) => row.status === "pending" || row.status === "in-progress",
@@ -365,13 +366,14 @@ export class TaskStore {
       title: string;
       dependsOn?: string[];
       parent?: string;
-      missionId?: string;
+      missionId?: string | null;
     },
   ): Task {
     return this.mutate(scope, () => {
       const title = bounded(input?.title, MAX_TITLE, "task title");
+      const explicitUnbound = input?.missionId === null;
       let explicitMissionId: string | undefined;
-      if (input?.missionId !== undefined) {
+      if (input?.missionId !== undefined && input?.missionId !== null) {
         if (!identifier(input.missionId)) throw new Error("Invalid mission id");
         explicitMissionId = input.missionId;
       }
@@ -400,8 +402,9 @@ export class TaskStore {
           depth = 1;
         if (!cursor) throw new Error("Unknown parent task");
         if (
-          explicitMissionId !== undefined &&
-          cursor.missionId !== explicitMissionId
+          (explicitMissionId !== undefined &&
+            cursor.missionId !== explicitMissionId) ||
+          (explicitUnbound && cursor.missionId !== undefined)
         )
           throw new Error("Parent task belongs to a different mission");
         inheritedMissionId = cursor.missionId;
@@ -437,7 +440,9 @@ export class TaskStore {
         }
         parentId = input.parent;
       }
-      const missionId = explicitMissionId ?? inheritedMissionId;
+      const missionId = explicitUnbound
+        ? undefined
+        : (explicitMissionId ?? inheritedMissionId);
       for (const depId of dependsOn) {
         const dep = rows.find((r) => r.id === depId);
         if (!dep) throw new Error("Missing task dependency");
@@ -464,7 +469,7 @@ export class TaskStore {
   }
 
   /** The list as a forest, newest branch last. */
-  tree(scope: string, missionId?: string): TaskNode[] {
+  tree(scope: string, missionId?: string | null): TaskNode[] {
     const rows = this.filterRows(this.load(scope), missionId);
     const nodes = new Map<string, TaskNode>();
     for (const row of rows)
@@ -486,7 +491,7 @@ export class TaskStore {
   /** A Markdown outline a person can read, and an editor like CherryTree can import. */
   markdown(
     scope: string,
-    missionId?: string,
+    missionId?: string | null,
     heading?: string,
     extras?: CherryTreeExtras,
   ): string {
@@ -548,7 +553,7 @@ export class TaskStore {
   /** Native CherryTree XML (.ctd) representation of the coverage tree. */
   cherryTreeXml(
     scope: string,
-    missionId?: string,
+    missionId?: string | null,
     title?: string,
     extras?: CherryTreeExtras,
   ): string {
@@ -703,14 +708,18 @@ export class TaskStore {
     status: TaskStatus,
     reason?: string,
     evidence?: string[],
-    missionId?: string,
+    missionId?: string | null,
   ): Task {
     if (!identifier(id)) throw new Error("Invalid task id");
     return this.mutate(scope, () => {
       const rows = this.load(scope);
       const row = rows.find((entry) => entry.id === id);
       if (!row) throw new Error(`Unknown task ${id}`);
-      if (missionId !== undefined && row.missionId !== missionId)
+      if (
+        missionId === null
+          ? row.missionId !== undefined
+          : missionId !== undefined && row.missionId !== missionId
+      )
         throw new Error("Task belongs to a different mission");
       if (
         ["in-progress", "completed"].includes(status) &&
@@ -765,7 +774,7 @@ export class TaskStore {
     });
   }
 
-  start(scope: string, id: string, missionId?: string): Task {
+  start(scope: string, id: string, missionId?: string | null): Task {
     return this.transition(scope, id, "in-progress", undefined, undefined, missionId);
   }
 
@@ -774,7 +783,7 @@ export class TaskStore {
     scope: string,
     id: string,
     evidence: string[],
-    missionId?: string,
+    missionId?: string | null,
   ): Task {
     if (!Array.isArray(evidence) || !evidence.length)
       throw new Error(
@@ -792,18 +801,23 @@ export class TaskStore {
     scope: string,
     id: string,
     reason: string,
-    missionId?: string,
+    missionId?: string | null,
   ): Task {
     if (typeof reason !== "string" || !reason.trim())
       throw new Error("A blocked task requires a reason");
     return this.transition(scope, id, "blocked", reason, undefined, missionId);
   }
 
-  remove(scope: string, id: string, missionId?: string): void {
+  remove(scope: string, id: string, missionId?: string | null): void {
     this.mutate(scope, () => {
       const rows = this.load(scope);
       const target = rows.find((r) => r.id === id);
-      if (target && missionId !== undefined && target.missionId !== missionId)
+      if (
+        target &&
+        (missionId === null
+          ? target.missionId !== undefined
+          : missionId !== undefined && target.missionId !== missionId)
+      )
         throw new Error("Task belongs to a different mission");
       if (rows.some((r) => r.dependsOn.includes(id)))
         throw new Error("Task is still a dependency");

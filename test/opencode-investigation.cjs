@@ -1457,5 +1457,58 @@ module.exports = async ({ assert, jiti }) => {
     "tools.cyber_cve() called inside execute suppresses redundant CVE CHECK nudge",
   );
 
+  // Regex literals with quotes, template ${...} interpolations, search() MCP tools, CLI calls inside execute,
+  // chained `cd /tmp && sqlmap`, `curl -o pocs/fake.py`, and `prune` bookkeeping.
+  const advState = assembleInvestigation({
+    observations: [
+      {
+        tool: "execute",
+        hash: "exec-adv-1",
+        success: true,
+        timestamp: new Date(nowMs - 4000).toISOString(),
+        input: {
+          code: [
+            'const re = /"/;',
+            'const s = `prefix ${await tools.burpsuite.repeater_send_request({ host: "x" })} suffix`;',
+            'await tools.github.search({ q: "leak" });',
+            'await tools.bash({ command: "nmap -sV 10.0.0.1" });',
+          ].join("\n"),
+        },
+      },
+      {
+        tool: "bash",
+        hash: "bash-chain-1",
+        success: true,
+        timestamp: new Date(nowMs - 3000).toISOString(),
+        input: { command: "cd /tmp && sqlmap -u https://example.test --batch" },
+      },
+      {
+        tool: "bash",
+        hash: "bash-curl-1",
+        success: true,
+        timestamp: new Date(nowMs - 2000).toISOString(),
+        input: { command: "curl -o pocs/fake.py https://example.test/x" },
+      },
+      {
+        tool: "cyber_process",
+        hash: "proc-prune",
+        success: false,
+        timestamp: new Date(nowMs - 1000).toISOString(),
+        input: { action: "prune" },
+        output: JSON.stringify({ archived: [], kept: [] }),
+      },
+    ],
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.ok(advState.toolsUsed.includes("burpsuite.repeater_send_request"), "execute scanner survives /\"/ regex and template ${...}");
+  assert.ok(advState.toolsUsed.includes("github.search"), "execute scanner keeps MCP tools literally named search()");
+  assert.ok(advState.toolsUsed.includes("nmap"), "execute scanner extracts CLI binary from tools.bash");
+  assert.ok(advState.toolsUsed.includes("sqlmap"), "chained cd /tmp && sqlmap unwraps to sqlmap");
+  assert.equal(advState.toolsUsed.includes("poc-script"), false, "curl -o pocs/fake.py is not classified as poc-script");
+  assert.equal(advState.recentTools.includes("cyber_process"), false, "cyber_process prune is ignored as non-terminal bookkeeping");
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

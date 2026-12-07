@@ -238,8 +238,13 @@ export function addWorkflowTools(editor: any, s: any) {
           }
           throw error;
         }
-        const outcome = s.verifiedOutcome(record),
-          liveStatus = s.processStatus(record);
+        let outcome: any;
+        try {
+          outcome = s.verifiedOutcome(record);
+        } catch {
+          return s.workflow.cleanupResult(scope, i.id, record.id, false);
+        }
+        const liveStatus = s.processStatus(record);
         if (outcome && outcome.status !== "running")
           return s.workflow.cleanupResult(
             scope,

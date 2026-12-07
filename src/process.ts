@@ -17,6 +17,7 @@ export interface ProcessRecord {
   id: string;
   scope: string;
   sessionId: string;
+  missionId?: string;
   command: string;
   cwd: string;
   pid: number;
@@ -222,7 +223,15 @@ export function verifiedOutcome(
 }
 export function processStatus(record: ProcessRecord): ProcessStatus {
   const outcome = processOutcome(record);
-  if (outcome && outcome.status !== "running") return outcome.status;
+  if (outcome && outcome.status !== "running") {
+    if (
+      typeof outcome.traceHash !== "string" ||
+      !Number.isFinite(outcome.traceBytes)
+    ) {
+      return "unknown";
+    }
+    return outcome.status;
+  }
   if (
     outcome?.status === "running" &&
     processAlive(record.pid) &&
@@ -418,6 +427,7 @@ export class ProcessRegistry {
     command: string,
     cwd: string,
     deadlineMs: number,
+    missionId?: string,
   ): ProcessRecord {
     if (
       typeof command !== "string" ||
@@ -436,6 +446,9 @@ export class ProcessRegistry {
       id,
       scope,
       sessionId,
+      ...(typeof missionId === "string" && missionId.trim()
+        ? { missionId: missionId.trim() }
+        : {}),
       command,
       cwd,
       pid: 0,

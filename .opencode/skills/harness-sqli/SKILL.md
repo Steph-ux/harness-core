@@ -210,7 +210,7 @@ If payloads are blocked:
 
 ## Proof contract
 
-- **Burp MCP workflow**: send baseline and one-mutation probes via `burpsuite_repeater_send_request` before invoking `sqlmap`; for blind/OOB queries generate unique subdomains via `burpsuite_collaborator_generate_payload` and confirm callback receipt via `burpsuite_collaborator_poll_interactions`.
+- **Burp MCP workflow**: send baseline and one-mutation probes via `tools.burpsuite.repeater_send_request` before invoking `sqlmap`; for blind/OOB queries generate unique subdomains via `tools.burpsuite.collaborator_generate_payload` and confirm callback receipt via `tools.burpsuite.collaborator_poll_interactions`.
 A finding needs: (1) identified injectable parameter and context, (2) differential proof (true vs false), (3) extracted proof data (version/table), (4) reproduction, (5) four negative controls. A `500` error alone is a lead, not a finding. Time-based needs 3 consistent samples.
 
 ## Done

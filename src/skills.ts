@@ -1281,19 +1281,23 @@ export class SkillUpdater {
       );
       this.removeFile(publishing);
     } catch (error) {
+      let rollbackOk = false;
       try {
         if (state?.active) {
           this.writeMutable(runtime, render(state.active));
         } else if (this.ownedStat(runtime)) {
           this.removeFile(runtime);
         }
+        rollbackOk = true;
       } catch {
         /* Preserve publishing marker for recovery if rollback fails. */
       }
-      try {
-        this.removeFile(publishing);
-      } catch {
-        /* Ignore marker cleanup error during rollback. */
+      if (rollbackOk) {
+        try {
+          this.removeFile(publishing);
+        } catch {
+          /* Ignore marker cleanup error during rollback. */
+        }
       }
       throw error;
     }

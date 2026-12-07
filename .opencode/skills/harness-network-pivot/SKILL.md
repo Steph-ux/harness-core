@@ -46,7 +46,7 @@ Source + destination observations. Candidate until `harness-vuln-triage`. Deskto
 
 ### Hop budget
 
-One hop per pass. A second hop is a new method load with a new foothold name. SOCKS/`proxychains4` (`chisel`, `ligolo-ng`) or `ssh-mcp` (`ssh_exec`, `ssh_tunnel`) only if the jump host is the approved foothold. Windows authorized lateral checks (`evil-winrm`, `impacket-wmiexec`, `impacket-psexec`, `impacket-secretsdump`) strictly require explicit scope authorization and a denied-host control. Internet-wide `naabu` is a method violation.
+One hop per pass. A second hop is a new method load with a new foothold name. SOCKS/`proxychains4` (`chisel`, `ligolo-ng`) or `ssh-mcp` (`tools["ssh-mcp"].ssh_exec(...)`, `tools["ssh-mcp"].ssh_tunnel(...)`) only if the jump host is the approved foothold. Windows authorized lateral checks (`evil-winrm`, `impacket-wmiexec`, `impacket-psexec`, `impacket-secretsdump`) strictly require explicit scope authorization and a denied-host control. Internet-wide `naabu` is a method violation.
 
 ### Stop
 

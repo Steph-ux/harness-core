@@ -308,6 +308,15 @@ module.exports = async ({ assert, jiti }) => {
     String(entry.text).startsWith(ROUTER_MARKER),
   ).length;
   assert.equal(count, 1, "the route is carried once per request");
+
+  // Verbose findings (>800 chars) with a single specific trigger stay enforced under ignoreLengthNoise.
+  const verboseFinding = "Reflected XSS in profile search endpoint\n" + "Technical detail line describing parameter reflection context and CSP header behavior. ".repeat(14);
+  assert.ok(verboseFinding.length > 900, "fixture finding exceeds 800-char threshold");
+  assert.deepEqual(enforcedSkillGroupsFor(verboseFinding), [], "default length-noise filter ignores 1-hit >800-char blobs");
+  assert.ok(
+    enforcedSkillGroupsFor(verboseFinding, { ignoreLengthNoise: true }).some((g) => g.includes("harness-xss")),
+    "enforcedSkillGroupsFor with ignoreLengthNoise catches single-trigger >800-char findings",
+  );
   } finally {
     await unloadPlugins();
     for (const [key, val] of Object.entries(savedEnv)) {

@@ -736,6 +736,110 @@ module.exports = async ({ assert, jiti }) => {
     "the closure is in the shared ledger",
   );
 
+  // Listing and reopening closed or completed missions for a second deep pass.
+  const listed = JSON.parse((await mission({ action: "list" })).content);
+  assert.equal(listed.missions.length, 2, "cyber_mission list returns both engagements in scope");
+  const endedEntry = listed.missions.find((entry) => entry.id === ended.id);
+  assert.equal(endedEntry?.state, "CLOSED", "list surfaces CLOSED state cleanly");
+  assert.equal(
+    listed.missions.find((entry) => entry.id === id)?.findingsCount >= 1,
+    true,
+    "list includes finding counts per mission",
+  );
+
+  await assert.rejects(
+    () => mission({ action: "reopen", id: ended.id }),
+    /needs a reason/,
+    "reopening a mission without a reason is refused",
+  );
+  fixture.ctx.permission.explicit = async () => "reject";
+  await assert.rejects(
+    () =>
+      mission({
+        action: "reopen",
+        id: ended.id,
+        reason: "Reouverture refusee sans accord operateur.",
+      }),
+    /explicit operator decision/,
+    "reopening a mission requires explicit operator approval",
+  );
+  fixture.ctx.permission.explicit = async () => "once";
+  const reopenedClosed = JSON.parse(
+    (
+      await mission({
+        action: "reopen",
+        id: ended.id,
+        reason: "Nouvelle passe approfondie sur tout le perimetre.",
+      })
+    ).content,
+  );
+  assert.equal(reopenedClosed.state, "PENDING", "reopened closed mission returns to PENDING");
+  assert.equal(reopenedClosed.closed, undefined, "reopen clears the mission closure record");
+  assert.equal(
+    platform.boundMission(scope, "ses_eng")?.id,
+    ended.id,
+    "reopening binds the session to the reopened mission",
+  );
+  assert.ok(
+    platform.checkpoints(scope, ended.id).some((cp) => cp.payload?.reopenedMission === true),
+    "reopen writes an immutable checkpoint entry",
+  );
+  await assert.rejects(
+    () =>
+      mission({
+        action: "reopen",
+        id: ended.id,
+        reason: "Deja ouverte.",
+      }),
+    /already open/,
+    "reopening an already-open mission without node redirects to resume",
+  );
+  await assert.rejects(
+    () =>
+      mission({
+        action: "reopen",
+        id: ended.id,
+        node: "scope-validation",
+        reason: "Impossible.",
+      }),
+    /scope-validation cannot be reopened/,
+    "scope-validation cannot be reopened",
+  );
+
+  // Reopening a completed stage via node resets that stage and all downstream stages while preserving findings.
+  const reconDone = platform.mission(scope, id);
+  assert.equal(
+    reconDone.nodes.find((node) => node.id === "recon")?.state,
+    "COMPLETED",
+    "original mission completed recon",
+  );
+  const reopenedStage = JSON.parse(
+    (
+      await mission({
+        action: "reopen",
+        id,
+        node: "recon",
+        reason: "Deep pass sur les nouvelles cibles decouvertes.",
+      })
+    ).content,
+  );
+  assert.equal(
+    reopenedStage.nodes.find((node) => node.id === "scope-validation")?.state,
+    "COMPLETED",
+    "reopening from recon preserves scope-validation approval",
+  );
+  for (const stageId of ["recon", "enumeration", "analysis", "validation", "evidence", "report"]) {
+    assert.equal(
+      reopenedStage.nodes.find((node) => node.id === stageId)?.state,
+      "PENDING",
+      `reopening from recon resets ${stageId} to PENDING`,
+    );
+  }
+  assert.ok(
+    platform.findings(scope, id).some((f) => f.id === createdFinding.id && f.status === "verified"),
+    "reopening the mission for a deep pass preserves prior verified findings",
+  );
+
   knowledge.close();
   platform.close();
   await unloadPlugins();

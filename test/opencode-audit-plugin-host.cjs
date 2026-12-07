@@ -1045,7 +1045,7 @@ module.exports = async ({ assert, jiti, skip }) => {
     fixture.tools.set("mcp:burpsuite:repeater_send_request", {
       id: "repeater_send_request",
       name: "repeater_send_request",
-      namespace: "burpsuite",
+      namespace: ["tools", "burpsuite"],
       description: "Send HTTP request via Burp Repeater",
     });
     fixture.tools.set("mcp:chrome-devtools:navigate_page", {
@@ -1054,10 +1054,11 @@ module.exports = async ({ assert, jiti, skip }) => {
       namespace: "chrome-devtools",
       description: "Navigate Chrome DevTools page",
     });
-    fixture.tools.set("mcp:maltego:osint_run_pipeline", {
-      id: "maltego_osint_run_pipeline",
-      name: "osint_run_pipeline",
-      description: "Run OSINT transform pipeline",
+    fixture.tools.set("mcp:maltego:maltego_environment_info", {
+      id: "maltego_environment_info",
+      name: "maltego_environment_info",
+      namespace: "maltego",
+      description: "Inspect Maltego desktop environment",
     });
     try {
       const mcpEvt = fixture.contextEvent({
@@ -1071,7 +1072,7 @@ module.exports = async ({ assert, jiti, skip }) => {
       assert.match(
         capBlock,
         /Active MCP servers \(3\): burpsuite\(1\), chrome-devtools\(1\), maltego\(1\)/,
-        "hostTools preserves entry.namespace and id-prefix for Active MCP servers header",
+        "hostTools strips tools. array prefix and keeps maltego.maltego_* dotted namespace",
       );
       assert.doesNotMatch(
         capBlock,
@@ -1094,8 +1095,101 @@ module.exports = async ({ assert, jiti, skip }) => {
     } finally {
       fixture.tools.delete("mcp:burpsuite:repeater_send_request");
       fixture.tools.delete("mcp:chrome-devtools:navigate_page");
-      fixture.tools.delete("mcp:maltego:osint_run_pipeline");
+      fixture.tools.delete("mcp:maltego:maltego_environment_info");
     }
+
+    // cyber_investigation action="status" handles fresh & scope-colliding sessions without crashing,
+    // same-ms surface add produces unique IDs, succeeded() allows non-shell output containing Exited with code 1,
+    // and reopenValidation refuses WAITING_APPROVAL stages.
+    const freshInvStatus = JSON.parse(
+      (
+        await fixture.tools.get("cyber_investigation").execute(
+          { action: "status" },
+          { sessionID: "ses_brand_new_inv", agent: "build", messageID: "m_i1", id: "c_i1", signal: new AbortController().signal },
+        )
+      ).content,
+    );
+    assert.ok(Array.isArray(freshInvStatus.directives), "cyber_investigation status works on brand-new session");
+    const colInvStatus = JSON.parse(
+      (
+        await fixture.tools.get("cyber_investigation").execute(
+          { action: "status" },
+          { sessionID: "ses_collision", agent: "build", messageID: "m_i2", id: "c_i2", signal: new AbortController().signal },
+        )
+      ).content,
+    );
+    assert.ok(Array.isArray(colInvStatus.directives), "cyber_investigation status works on scope-colliding session");
+    const surfA = JSON.parse(
+      (
+        await fixture.tools.get("cyber_investigation").execute(
+          { action: "surface", op: "add", label: "Endpoint A" },
+          { sessionID: "ses_a1", agent: "build", messageID: "m_s1", id: "c_s1", signal: new AbortController().signal },
+        )
+      ).content,
+    );
+    const surfB = JSON.parse(
+      (
+        await fixture.tools.get("cyber_investigation").execute(
+          { action: "surface", op: "add", label: "Endpoint B" },
+          { sessionID: "ses_a1", agent: "build", messageID: "m_s2", id: "c_s2", signal: new AbortController().signal },
+        )
+      ).content,
+    );
+    assert.notEqual(surfA.added, surfB.added, "consecutive same-ms surface add calls get unique IDs");
+
+    await fixture.hooks.get("execute.after")({
+      tool: "read",
+      sessionID: "ses_a1",
+      id: "call-read-exit1-text",
+      input: { filePath: "sample.log" },
+      status: "completed",
+      result: { content: [{ type: "text", text: "sample line: Exited with code 1\n" }] },
+    });
+    const [readExit1Obs] = knowledge.evidence(scopeA, [observationId("ses_a1", "call-read-exit1-text")]);
+    assert.equal(readExit1Obs.success, true, "non-shell read containing 'Exited with code 1' stays successful");
+
+    // reopenValidation refuses mission with WAITING_APPROVAL node
+    const waitMission = platform.createMission(scopeB, "Wait validation test", "example.test only");
+    platform.approveScope(scopeB, waitMission.id, "operator");
+    const valIdx = platform.mission(scopeB, waitMission.id).nodes;
+    for (const [nid, role] of [["recon", "recon-agent"], ["enumeration", "recon-agent"], ["analysis", "web-agent"]]) {
+      const l = platform.claim(scopeB, waitMission.id, nid, role);
+      const o = knowledge.recordObservation({
+        id: observationId("ses_b1", `wait-${nid}`),
+        sessionId: "ses_b1",
+        scope: scopeB,
+        tool: "shell",
+        input: { command: "echo ok" },
+        output: "ok",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.finish(scopeB, waitMission.id, nid, l, [{ role, status: "completed", summary: "ok", evidence: [o.id], observationIds: [o.id] }]);
+    }
+    const vObs = knowledge.recordObservation({
+      id: observationId("ses_b2", "wait-verify"),
+      sessionId: "ses_b2",
+      scope: scopeB,
+      tool: "harness:verification",
+      input: {},
+      output: "ok",
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
+    const valLease = platform.claim(scopeB, waitMission.id, "validation", "verification-agent", []);
+    platform.finish(scopeB, waitMission.id, "validation", valLease, [{ role: "verification-agent", status: "completed", summary: "ok", evidence: [vObs.id], observationIds: [vObs.id] }]);
+    const evLease = platform.claim(scopeB, waitMission.id, "evidence", "web-agent");
+    platform.interrupt(scopeB, waitMission.id, "evidence", evLease, "interrupted");
+    assert.equal(
+      platform.mission(scopeB, waitMission.id).nodes.find((n) => n.id === "evidence")?.state,
+      "WAITING_APPROVAL",
+    );
+    assert.throws(
+      () => platform.reopenValidation(scopeB, waitMission.id, "re-test after interruption", "operator"),
+      /waiting-approval/i,
+      "reopenValidation refuses to wipe WAITING_APPROVAL stage with uncertain effects",
+    );
+    void valIdx;
 
     // unused variable check silence
     assert.ok(toolRegistry);

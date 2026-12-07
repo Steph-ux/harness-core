@@ -549,4 +549,8 @@ module.exports = async function phases({ assert, jiti }) {
   assert.equal(classifyToolPhase("hcxdumptool"), "exploit", "hcxdumptool classifies as exploit");
   assert.equal(classifyToolPhase("gau"), "recon", "gau classifies as recon");
   assert.equal(classifyToolPhase("prowler"), "enumerate", "prowler classifies as enumerate");
+  assert.equal(classifyToolPhase("mcp__burpsuite__repeater_send_request"), "exploit", "mcp__burpsuite__repeater_* classifies as exploit");
+  assert.equal(classifyToolPhase("mcp__burpsuite__sitemap_get"), "recon", "mcp__burpsuite__sitemap_* classifies as recon");
+  assert.equal(classifyToolPhase("cloudflare.cf_security"), "enumerate", "cloudflare MCP classifies as enumerate");
+  assert.equal(classifyToolPhase("harness:verification"), "report", "harness:verification classifies as report");
 };

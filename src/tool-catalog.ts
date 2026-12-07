@@ -134,6 +134,7 @@ export const TOOL_NOTES: Record<string, string> = {
   "impacket-getuserspns": "Kerberoasting SPN ticket extraction",
   "impacket-rbcd": "Configure Resource-Based Constrained Delegation attributes",
   "impacket-mssqlclient": "MSSQL TDS client for database, xp_cmdshell and linked-server checks",
+  "impacket-smbexec": "Execute remote SMB shell commands via Impacket",
   "bloodhound-python": "Python BloodHound ingestor for Active Directory paths",
   "interactsh-client": "Out-of-band HTTP/DNS interaction client",
   "ligolo-ng": "TUN-based pivoting tunnel for internal networks",
@@ -207,6 +208,10 @@ export const SECURITY_SHORT_TERMS = new Set([
   "cd",
   "id",
   "ui",
+  "az",
+  "nc",
+  "kr",
+  "jq",
 ]);
 
 const SECURITY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
@@ -235,7 +240,7 @@ const SECURITY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
   ["proxy", "intercept", "http", "burp", "burpsuite", "repeater", "intruder", "collaborator", "oast", "mitmproxy", "history", "request", "response"],
   ["browser", "playwright", "devtools", "chrome", "dom", "page", "navigate", "rea"],
   ["smb", "winrm", "windows", "netbios", "responder", "rpcclient", "smbmap", "enum4linux"],
-  ["cloud", "aws", "azure", "az", "gcp", "iam", "prowler", "checkov", "terrascan", "scout"],
+  ["cloud", "aws", "azure", "az", "gcp", "cloudflare", "iam", "prowler", "checkov", "terrascan", "scout"],
   ["crawl", "crawler", "spider", "endpoints", "katana", "cariddi", "gau", "waymore", "hakrawler"],
   ["waf", "firewall", "wafw00f"],
   ["pcap", "traffic", "trafic", "network", "reseau", "tshark", "tcpdump", "wireshark", "port", "masscan", "naabu", "rustscan"],

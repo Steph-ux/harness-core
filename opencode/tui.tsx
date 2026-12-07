@@ -118,9 +118,13 @@ export default Plugin.define({
       try {
         const target = currentTarget();
         const rpc = context.client.rpc(HarnessTasks);
-        const res = (await (target.callOpts
-          ? rpc.export({ sessionId: target.sessionId }, target.callOpts)
-          : rpc.export({ sessionId: target.sessionId }))) as TaskTreeExportResult;
+        const res = (await withTimeout(
+          target.callOpts
+            ? rpc.export({ sessionId: target.sessionId }, target.callOpts)
+            : rpc.export({ sessionId: target.sessionId }),
+          8000,
+          "Coverage export timed out",
+        )) as TaskTreeExportResult;
         await refresh(true);
         if (disposed) return res;
         if (res.error) {

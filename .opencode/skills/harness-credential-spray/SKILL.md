@@ -105,7 +105,7 @@ If the web UI enforces CAPTCHA or MFA but the API endpoint at a different path d
 
 ### 9. Burp MCP bounded Intruder & bypass header parity
 
-- For response-code parity or bounded 10-attempt lockout checks on test accounts, configure single-threaded `burpsuite_intruder_start_attack` or sequential `burpsuite_repeater_send_request` calls.
+- For response-code parity or bounded 10-attempt lockout checks on test accounts, configure single-threaded `tools.burpsuite.intruder_start_attack` or sequential `tools.burpsuite.repeater_send_request` calls.
 - Verify `X-Forwarded-For` / `X-Real-IP` spoofing headers do not reset per-account rate limits (control: same wrong OTPs from the same test session still hit `429`/`423`).
 
 ### Stop

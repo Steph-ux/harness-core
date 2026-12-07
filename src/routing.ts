@@ -1411,10 +1411,14 @@ export function routeFor(text: string, limit = 1): Routing {
 }
 
 /** Return skill groups for every non-noise enforced route matched in `text`. */
-export function enforcedSkillGroupsFor(text: string): string[][] {
+export function enforcedSkillGroupsFor(
+  text: string,
+  options?: { ignoreLengthNoise?: boolean },
+): string[][] {
   const { scored, noise } = scoreRoutes(text);
-  if (noise) return [];
+  if (noise && !options?.ignoreLengthNoise) return [];
   return scored
+    .filter((entry) => !(noise && entry.isGenericOnly))
     .map((entry) => entry.route)
     .filter((route) => Boolean(route.enforce && route.skills.length))
     .map((route) => [...route.skills]);
@@ -1433,7 +1437,7 @@ export const ROUTING_TABLE_BUDGET = 2500;
 export const routingTableHeader = `${ROUTER_MARKER} Mandatory method map. If a row matches, call that skill id before acting: it carries the procedure and evidence contract.`;
 
 export const routingTableFooter =
-  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, rea, ssh-mcp, ghidra (execute: tools.<ns>.<tool>). Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
+  "No row matched: ignore for ordinary dev; for security work say no row matched. MCP: burpsuite, maltego, playwright, chrome-devtools, cloudflare, rea, ssh-mcp, ghidra (execute: tools.<ns>.<tool>). Evidence: cyber_finding needs observation ids; a 200 is not a finding.";
 
 export function routingTable(): string {
   const keptRows: string[] = [];

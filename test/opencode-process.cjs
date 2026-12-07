@@ -219,6 +219,11 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
       undefined,
       "a terminal result without its trace hash is unknown, not a tampered trace",
     );
+    assert.equal(
+      processStatus(legacy),
+      "unknown",
+      "processStatus returns unknown for terminal result missing traceHash/traceBytes",
+    );
     fs.writeFileSync(
       legacyLog + ".result.json",
       JSON.stringify({

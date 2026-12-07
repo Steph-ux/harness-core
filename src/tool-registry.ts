@@ -225,8 +225,17 @@ function relevance(query: string, item: ToolCapability): number {
     const aliases = expandSecurityTerms(tokens);
     for (const alias of aliases) {
       if (tokens.includes(alias)) continue;
-      if (title.includes(alias)) score += 2;
-      else if (description.includes(alias)) score += 1;
+      if (title.includes(alias)) {
+        score += 2;
+      } else if (description.includes(alias)) {
+        score += 1;
+      } else {
+        const aliasTokens = terms(alias);
+        if (aliasTokens.length > 1) {
+          if (aliasTokens.every((t) => title.includes(t))) score += 2;
+          else if (aliasTokens.every((t) => description.includes(t))) score += 1;
+        }
+      }
     }
   }
   return score;
@@ -848,7 +857,15 @@ export class ToolRegistry {
    * Readdir is cached and never performed for routine context injection.
    */
   scan(refresh = false): ToolCapability[] {
-    const configured = configuredToolDirs();
+    const stateBase = path.dirname(this.root);
+    const configured = configuredToolDirs(stateBase);
+    const envExplicit = new Set<string>();
+    if (process.env.HARNESS_TOOL_HOME?.trim()) {
+      envExplicit.add(path.resolve(process.env.HARNESS_TOOL_HOME.trim()));
+    }
+    for (const entry of (process.env.HARNESS_TOOL_PATHS ?? "").split(path.delimiter)) {
+      if (entry.trim()) envExplicit.add(path.resolve(entry.trim()));
+    }
     const inherited = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
     const explicitSet = new Set(configured.map((entry) => path.resolve(entry)));
     const dirs = [...new Set([...configured, ...inherited].map((entry) => path.resolve(entry)))];
@@ -935,10 +952,10 @@ export class ToolRegistry {
           indexFile(directory, entry.name);
         }
       } catch (error) {
-        if (explicit.has(directory))
+        if (envExplicit.has(directory))
           throw new Error("Configured tool directory is unavailable: " + directory +
             " (" + String(error).slice(0, 100) + ")");
-        // Inherited PATH directories may disappear during a session.
+        // Inherited PATH and optional tool-paths entries may disappear between runs.
       }
     }
     const entries = [...found.values()];
@@ -971,12 +988,12 @@ export class ToolRegistry {
    * HARNESS_TOOL_HOME is unset or inaccessible.
    */
   private scanToolHome(refresh = false): ToolCapability[] {
-    const raw = process.env.HARNESS_TOOL_HOME?.trim();
-    if (!raw) return [];
-    const directory = path.resolve(raw);
+    const dirs = configuredToolDirs(path.dirname(this.root));
+    if (!dirs.length) return [];
+    const cacheKey = JSON.stringify(dirs);
     if (
       !refresh &&
-      this.toolHomeCache?.key === directory &&
+      this.toolHomeCache?.key === cacheKey &&
       this.toolHomeCache.expires > Date.now()
     )
       return [...this.toolHomeCache.entries];
@@ -1004,52 +1021,54 @@ export class ToolRegistry {
         command: file,
       });
     };
-    try {
-      const real = fs.realpathSync(directory);
-      assertPlainPath(real);
-      if (!fs.statSync(real).isDirectory()) return [];
-      let subdirs = 0;
-      for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
-        if (found.size >= MAX_SCAN) break;
-        if (entry.isDirectory() || entry.isSymbolicLink()) {
-          if (
-            entry.name.startsWith(".") ||
-            entry.name.startsWith("_") ||
-            !/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,100}$/.test(entry.name) ||
-            subdirs >= MAX_TOOL_SUBDIRECTORIES
-          ) {
-            if (!entry.isSymbolicLink()) continue;
-          } else {
-            const child = path.join(directory, entry.name);
-            try {
-              const childReal = fs.realpathSync(child);
-              assertPlainPath(childReal);
-              if (
-                childReal.startsWith(real + path.sep) &&
-                fs.statSync(childReal).isDirectory()
-              ) {
-                subdirs++;
-                for (const nested of fs.readdirSync(childReal, { withFileTypes: true })) {
-                  if (!nested.isFile() && !nested.isSymbolicLink()) continue;
-                  indexFile(child, nested.name, entry.name);
+    for (const directory of dirs) {
+      try {
+        const real = fs.realpathSync(directory);
+        assertPlainPath(real);
+        if (!fs.statSync(real).isDirectory()) continue;
+        let subdirs = 0;
+        for (const entry of fs.readdirSync(real, { withFileTypes: true })) {
+          if (found.size >= MAX_SCAN) break;
+          if (entry.isDirectory() || entry.isSymbolicLink()) {
+            if (
+              entry.name.startsWith(".") ||
+              entry.name.startsWith("_") ||
+              !/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,100}$/.test(entry.name) ||
+              subdirs >= MAX_TOOL_SUBDIRECTORIES
+            ) {
+              if (!entry.isSymbolicLink()) continue;
+            } else {
+              const child = path.join(directory, entry.name);
+              try {
+                const childReal = fs.realpathSync(child);
+                assertPlainPath(childReal);
+                if (
+                  childReal.startsWith(real + path.sep) &&
+                  fs.statSync(childReal).isDirectory()
+                ) {
+                  subdirs++;
+                  for (const nested of fs.readdirSync(childReal, { withFileTypes: true })) {
+                    if (!nested.isFile() && !nested.isSymbolicLink()) continue;
+                    indexFile(child, nested.name, entry.name);
+                  }
+                  continue;
                 }
-                continue;
+              } catch {
+                if (entry.isDirectory()) continue;
               }
-            } catch {
               if (entry.isDirectory()) continue;
             }
-            if (entry.isDirectory()) continue;
           }
+          if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+          indexFile(directory, entry.name);
         }
-        if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-        indexFile(directory, entry.name);
+      } catch {
+        /* Skip inaccessible custom tool directories on turn-1 context. */
       }
-    } catch {
-      return [];
     }
     const entries = [...found.values()];
     this.toolHomeCache = {
-      key: directory,
+      key: cacheKey,
       expires: Date.now() + CLI_CACHE_MS,
       entries,
     };
@@ -1119,12 +1138,13 @@ export class ToolRegistry {
         )
         .map((entry) => entry.item);
     const matched = rankList(allEntries, query);
-    const pool = matched.length ? matched : rankList(allEntries, "");
+    const defaultRanked = rankList(allEntries, "");
+    const pool = matched.length ? matched : defaultRanked;
     const nonMcpNamespaces = new Set(["cyber", "memory", "journal", "harness", "tools", "default"]);
     const mcpNamespace = (
       name: string,
     ): { ns: string; explicit: boolean } | null => {
-      const m = /^(?:mcp__([a-z0-9-]+)__|([a-z0-9-]+)\.|([a-z0-9-]+)_)/i.exec(
+      const m = /^(?:mcp__([a-z0-9_-]+)__|([a-z0-9_-]+)\.|([a-z0-9-]+)_)/i.exec(
         name,
       );
       if (!m) return null;
@@ -1147,18 +1167,22 @@ export class ToolRegistry {
       .filter(([, info]) => info.explicit || info.count >= 2)
       .map(([ns, info]) => [ns, info.count] as const)
       .sort((a, b) => a[0].localeCompare(b[0], "en"));
+    const validMcpNs = new Set(mcpServers.map(([ns]) => ns));
     const selected: ToolCapability[] = [];
     const chosenSet = new Set<ToolCapability>();
     const nsCounts = new Map<string, number>();
     const contextLimit = 10;
     // Reserve up to 4 slots for top distinct MCP namespaces from the ranked pool
-    // so local HARNESS_TOOL_HOME scripts do not crowd out active MCP servers.
+    // (falling back to overall ranked entries if query matched only non-MCP tools)
+    // so local HARNESS_TOOL_HOME/PATH scripts do not crowd out active MCP servers.
     const reservedMcp: ToolCapability[] = [];
-    for (const item of pool) {
+    const mcpPool = matched.length ? [...pool, ...defaultRanked] : pool;
+    for (const item of mcpPool) {
       if (reservedMcp.length >= 4) break;
-      if (item.origin !== "host") continue;
+      if (item.origin !== "host" || chosenSet.has(item)) continue;
       const parsed = mcpNamespace(item.name);
-      if (!parsed || (nsCounts.get(parsed.ns) ?? 0) >= 1) continue;
+      if (!parsed || !validMcpNs.has(parsed.ns) || (nsCounts.get(parsed.ns) ?? 0) >= 1)
+        continue;
       nsCounts.set(parsed.ns, 1);
       reservedMcp.push(item);
       chosenSet.add(item);

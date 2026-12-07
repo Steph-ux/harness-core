@@ -66,7 +66,7 @@ cyber_process argv=["curl","-sS","-D","-","-G","<authorize>","--data-urlencode",
 
 ### 7. Burp MCP, SAML, MFA & recovery checks
 
-- Use `burpsuite_repeater_send_request` to replay `redirect_uri` parser variations (trailing slash, `@`, path prefix, subdomain suffix) alongside `burpsuite_collaborator_generate_payload` and `burpsuite_collaborator_poll_interactions` for callback confirmation on an approved sink.
+- Use `tools.burpsuite.repeater_send_request` to replay `redirect_uri` parser variations (trailing slash, `@`, path prefix, subdomain suffix) alongside `tools.burpsuite.collaborator_generate_payload` and `tools.burpsuite.collaborator_poll_interactions` for callback confirmation on an approved sink.
 - SAML SP checks (when SAML SSO is in scope): compare a valid signed assertion against XML signature stripping, signature-element duplication/wrapping (XSW), and `Recipient`/`Audience` mismatch using an unsigned or wrong-audience control.
 - MFA / WebAuthn / Passkey boundary: verify whether pre-MFA session tokens can access post-MFA endpoints directly (`401`/`403` = negative control) and verify challenge single-use enforcement.
 - Account-recovery checks (test accounts only): test password-reset `Host` / `X-Forwarded-Host` normalization, case/Unicode email collision on synthetic accounts, and single-use magic-link invalidation.

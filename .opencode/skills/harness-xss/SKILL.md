@@ -180,7 +180,7 @@ If initial payloads are blocked:
 
 ## Proof contract
 
-- **Burp MCP & CSPT workflow**: inspect reflection/encoding context via `burpsuite_repeater_send_request`, generate unique blind/stored callbacks via `burpsuite_collaborator_generate_payload` + `burpsuite_collaborator_poll_interactions`, and check client-side path traversal (CSPT) sinks where `fetch()`/XHR URL segments concatenate unvalidated route/query params (control: benign encoded segment does not cross endpoints).
+- **Burp MCP & CSPT workflow**: inspect reflection/encoding context via `tools.burpsuite.repeater_send_request`, generate unique blind/stored callbacks via `tools.burpsuite.collaborator_generate_payload` + `tools.burpsuite.collaborator_poll_interactions` (via Code Mode `execute`), and check client-side path traversal (CSPT) sinks where `fetch()`/XHR URL segments concatenate unvalidated route/query params (control: benign encoded segment does not cross endpoints).
 A finding needs: (1) identified injection context, (2) filter/encoding map, (3) executed payload with OOB confirmation or DOM capture, (4) reproduction with fresh correlation ID, (5) three negative controls. A reflected canary alone is a lead, not a finding.
 
 ## Done
