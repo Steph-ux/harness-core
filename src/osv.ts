@@ -10,6 +10,7 @@ export interface OsvVulnerability {
   summary: string;
   aliases: string[];
   severity: string | null;
+  severityLabel?: string;
   fixed: string[];
 }
 const MAX_VULNS = 100;
@@ -49,12 +50,16 @@ export function summarizeOsv(payload: unknown): OsvVulnerability[] {
           .slice(0, 20)
           .find((entry: any) => typeof entry?.score === "string")?.score
       : undefined;
+    const rawLabel =
+      typeof row.database_specific?.severity === "string"
+        ? row.database_specific.severity.trim().slice(0, 40)
+        : "";
     const severity =
       typeof score === "string"
         ? score.slice(0, 200)
-        : typeof row.database_specific?.severity === "string"
-          ? row.database_specific.severity.slice(0, 40)
-          : null;
+        : rawLabel || null;
+    const severityLabel =
+      typeof score === "string" && rawLabel ? rawLabel : undefined;
     const aliases: string[] = [];
     if (Array.isArray(row.aliases)) {
       for (const alias of row.aliases.slice(0, 200)) {
@@ -90,6 +95,7 @@ export function summarizeOsv(payload: unknown): OsvVulnerability[] {
         typeof row.summary === "string" ? row.summary.slice(0, 500) : "",
       aliases,
       severity,
+      ...(severityLabel ? { severityLabel } : {}),
       fixed: [...fixed].slice(0, MAX_FIXED),
     });
   }

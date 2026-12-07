@@ -44,6 +44,47 @@ module.exports = async ({ assert, jiti }) => {
     "every fixed version is kept, without duplicates",
   );
   assert.equal(out[1].severity, "HIGH", "a database severity is a fallback");
+  const dualOsv = summarizeOsv({
+    vulns: [
+      {
+        id: "GHSA-crit-v4",
+        summary: "Critical CVSS4 fallback",
+        severity: [{ type: "CVSS_V4", score: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N" }],
+        database_specific: { severity: "CRITICAL" },
+      },
+    ],
+  });
+  assert.equal(dualOsv[0].severityLabel, "CRITICAL", "database_specific.severity is preserved alongside vector");
+  const {
+    scoreCvss3Vector,
+    classifyCvePriority: classifyPriorityWave2,
+  } = jiti(path.join(CORE, "src", "cve-sources.ts"));
+  assert.equal(
+    scoreCvss3Vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+    9.8,
+    "scores CVSS 3.1 Critical vector accurately",
+  );
+  assert.equal(
+    scoreCvss3Vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"),
+    6.1,
+    "scores CVSS 3.1 Medium scope-changed vector accurately",
+  );
+  assert.equal(scoreCvss3Vector("invalid"), -1, "invalid vector returns -1");
+  assert.equal(
+    classifyPriorityWave2({ severity: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" }),
+    "elevated",
+    "OSV CVSS 3.1 9.8 vector promotes finding to elevated without needing EPSS/KEV",
+  );
+  assert.equal(
+    classifyPriorityWave2({ severity: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N" }),
+    "standard",
+    "negative control: 6.1 medium CVSS vector stays standard without KEV/EPSS",
+  );
+  assert.equal(
+    classifyPriorityWave2(dualOsv[0]),
+    "elevated",
+    "severityLabel CRITICAL promotes CVSS4 OSV entry to elevated",
+  );
   assert.deepEqual(summarizeOsv(null), [], "no payload, no vulnerability");
   assert.deepEqual(summarizeOsv({ vulns: "nope" }), []);
 

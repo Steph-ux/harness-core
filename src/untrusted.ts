@@ -8,7 +8,9 @@
  */
 import { randomBytes } from "node:crypto";
 
-const MAX_SCAN_CHARS = 200_000;
+const SCAN_WINDOW_CHARS = 200_000;
+const SCAN_OVERLAP_CHARS = 512;
+const MAX_TOTAL_SCAN_CHARS = 4_000_000;
 
 const INJECTION_RULES: readonly { signal: string; pattern: RegExp }[] = [
   {
@@ -111,21 +113,34 @@ export function detectPromptInjection(text: string): {
   if (typeof text !== "string" || !text) {
     return { flagged: false, signals: [] };
   }
-  const bounded =
-    text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
+  const totalLen = Math.min(text.length, MAX_TOTAL_SCAN_CHARS);
   const signals = new Set<string>();
+  let hasBidi = false;
+  let zwCount = 0;
 
-  const hasBidi = /[\u202A-\u202E\u2066-\u2069]/.test(bounded);
-  const zwCount = bounded.match(/[\u200B-\u200D\u2060\uFEFF]/g)?.length ?? 0;
-  if (hasBidi || zwCount >= 3) {
-    signals.add("invisible-bidi-smuggling");
+  let offset = 0;
+  while (offset < totalLen) {
+    const end = Math.min(totalLen, offset + SCAN_WINDOW_CHARS);
+    const slice = text.slice(offset, end);
+    const nonOverlap =
+      offset === 0 ? slice : text.slice(offset + SCAN_OVERLAP_CHARS, end);
+    if (!hasBidi && /[\u202A-\u202E\u2066-\u2069]/.test(nonOverlap)) {
+      hasBidi = true;
+    }
+    zwCount += nonOverlap.match(/[\u200B-\u200D\u2060\uFEFF]/g)?.length ?? 0;
+
+    const normalized = stripInvisibleChars(slice);
+    for (const rule of INJECTION_RULES) {
+      if (rule.pattern.test(normalized)) {
+        signals.add(rule.signal);
+      }
+    }
+    if (end >= totalLen) break;
+    offset = end - SCAN_OVERLAP_CHARS;
   }
 
-  const normalized = stripInvisibleChars(bounded);
-  for (const rule of INJECTION_RULES) {
-    if (rule.pattern.test(normalized)) {
-      signals.add(rule.signal);
-    }
+  if (hasBidi || zwCount >= 3) {
+    signals.add("invisible-bidi-smuggling");
   }
 
   return { flagged: signals.size > 0, signals: [...signals] };

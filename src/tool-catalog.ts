@@ -153,6 +153,7 @@ export const TOOL_NOTES: Record<string, string> = {
   baddns: "Dangling DNS and subdomain takeover analyzer",
   fingerprintx: "Non-HTTP open-port service fingerprinting scanner",
   aardwolf: "RDP client and unauthenticated login-screen screenshot tool",
+  ardpscan: "RDP client and unauthenticated login-screen screenshot tool (aardwolf)",
   garak: "LLM vulnerability scanner for prompt injection, encoding bypasses and leakage",
   promptfoo: "LLM red-teaming and prompt-injection evaluation harness",
   secretsdump: "Dump Windows and Active Directory credential secrets",

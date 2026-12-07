@@ -10,6 +10,7 @@
  */
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 export type InstallMethod =
@@ -18,8 +19,7 @@ export type InstallMethod =
   | "pip"
   | "go"
   | "npm"
-  | "cargo"
-  | "script";
+  | "cargo";
 
 export interface InstallEntry {
   name: string;
@@ -105,8 +105,8 @@ const CATALOG: InstallEntry[] = [
   { name: "testssl.sh", method: "apt", package: "testssl.sh", binaries: ["testssl", "testssl.sh"], description: "Comprehensive TLS/SSL protocol, cipher and PQC KEM audit" },
 
   // --- Cloud CLIs ---
-  { name: "aws", method: "pip", package: "awscli", description: "AWS command-line interface" },
-  { name: "az", method: "pip", package: "azure-cli", description: "Azure command-line interface" },
+  { name: "aws", method: "pipx", package: "awscli", description: "AWS command-line interface" },
+  { name: "az", method: "pipx", package: "azure-cli", description: "Azure command-line interface" },
   { name: "kubectl", method: "apt", package: "kubectl", description: "Kubernetes CLI" },
   { name: "trivy", method: "apt", package: "trivy", description: "Container and dependency vulnerability scanning" },
 
@@ -128,13 +128,37 @@ export function listInstallable(): InstallEntry[] {
   return [...CATALOG];
 }
 
+function userBinDirs(): string[] {
+  if (process.platform === "win32") return [];
+  const home = os.homedir();
+  const raw: (string | undefined)[] = [
+    process.env.GOBIN?.trim(),
+    (() => {
+      const gopath = process.env.GOPATH?.split(path.delimiter)[0]?.trim();
+      return gopath ? path.join(gopath, "bin") : path.join(home, "go", "bin");
+    })(),
+    process.env.PIPX_BIN_DIR?.trim(),
+    path.join(home, ".local", "bin"),
+    path.join(
+      process.env.CARGO_HOME?.trim() || path.join(home, ".cargo"),
+      "bin",
+    ),
+    path.join(
+      process.env.NPM_CONFIG_PREFIX?.trim() || path.join(home, ".local", "npm"),
+      "bin",
+    ),
+  ];
+  return [...new Set(raw.filter((d): d is string => Boolean(d)))];
+}
+
 /**
  * Whether a program can be found the way the operator's shell would find it.
  *
  * Shelling out to `which` is not portable: Windows has no `which`, and its
  * `where.exe` refuses an absolute path. The lookup is therefore done here —
- * an absolute path is checked as a file, a bare name is looked up in PATH with
- * the platform's extensions — so `ensure` answers the same question everywhere.
+ * an absolute path is checked as a file, a bare name is looked up in PATH and
+ * standard user binary directories with the platform's extensions — so `ensure`
+ * answers the same question everywhere.
  */
 export function isPresent(name: string): boolean {
   const extensions =
@@ -149,12 +173,15 @@ export function isPresent(name: string): boolean {
     );
   if (path.isAbsolute(name) || name.includes("/") || name.includes("\\"))
     return candidates(name).some((candidate) => isFile(candidate));
-  return (process.env.PATH ?? "")
-    .split(path.delimiter)
-    .filter(Boolean)
-    .some((directory) =>
-      candidates(path.join(directory, name)).some((candidate) => isFile(candidate)),
-    );
+  const searchDirs = [
+    ...new Set([
+      ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean),
+      ...userBinDirs(),
+    ]),
+  ];
+  return searchDirs.some((directory) =>
+    candidates(path.join(directory, name)).some((candidate) => isFile(candidate)),
+  );
 }
 
 function isFile(candidate: string): boolean {
@@ -204,8 +231,6 @@ function installCommand(entry: InstallEntry): { cmd: string; args: string[] } {
       return { cmd: "npm", args: ["install", "-g", entry.package] };
     case "cargo":
       return { cmd: "cargo", args: ["install", entry.package] };
-    case "script":
-      return { cmd: "bash", args: ["-c", entry.package] };
   }
 }
 
@@ -232,12 +257,33 @@ export function ensure(name: string, timeout = 300_000): EnsureResult {
   if (missingPrereq)
     return { name, wasPresent: false, installed: false, method: entry.method,
       error: `Install method "${entry.method}" unavailable: ${missingPrereq} not found` };
+  const extraEnv: Record<string, string> = {};
+  if (process.platform !== "win32") {
+    const mergedPath = [
+      ...new Set([
+        ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean),
+        ...userBinDirs(),
+      ]),
+    ];
+    extraEnv.PATH = mergedPath.join(path.delimiter);
+    if (
+      entry.method === "npm" &&
+      typeof process.getuid === "function" &&
+      process.getuid() !== 0 &&
+      !process.env.NPM_CONFIG_PREFIX?.trim()
+    ) {
+      const prefix = path.join(os.homedir(), ".local", "npm");
+      fs.mkdirSync(path.join(prefix, "bin"), { recursive: true });
+      extraEnv.NPM_CONFIG_PREFIX = prefix;
+    }
+  }
   const result = spawnSync(cmd, args, {
     timeout,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,
+      ...extraEnv,
       ...(entry.method === "apt" ? { DEBIAN_FRONTEND: "noninteractive" } : {}),
       ...(entry.env ?? {}),
     },

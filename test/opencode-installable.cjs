@@ -1,9 +1,12 @@
+const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const CORE = path.resolve(__dirname, "..");
 module.exports = async ({ assert, jiti }) => {
-  const { lookupInstall, listInstallable, ensure } = jiti(
+  const { lookupInstall, listInstallable, ensure, isPresent } = jiti(
     path.join(CORE, "src", "installable.ts"),
   );
+  const { TOOL_NOTES } = jiti(path.join(CORE, "src", "tool-catalog.ts"));
 
   // Catalog is populated.
   const all = listInstallable();
@@ -70,5 +73,50 @@ module.exports = async ({ assert, jiti }) => {
     const entry = lookupInstall(toolName);
     assert.ok(entry, `${toolName} is in the installable catalog`);
     assert.equal(entry.method, expectedMethod, `${toolName} uses ${expectedMethod}`);
+  }
+
+  // Wave 2 audit (#10): cloud CLIs avoid PEP 668 pip failures via pipx, no dead script method, TOOL_NOTES includes ardpscan,
+  // and isPresent checks user-local Go/pipx bin dirs beyond bare PATH.
+  assert.equal(lookupInstall("aws")?.method, "pipx", "awscli installs via pipx");
+  assert.equal(lookupInstall("az")?.method, "pipx", "azure-cli installs via pipx");
+  assert.equal(
+    all.some((e) => e.method === "script"),
+    false,
+    "unused script install method is absent from catalog",
+  );
+  assert.ok(
+    typeof TOOL_NOTES.ardpscan === "string" && TOOL_NOTES.ardpscan.length > 0,
+    "TOOL_NOTES documents ardpscan binary",
+  );
+  if (process.platform !== "win32") {
+    const tmpBin = fs.mkdtempSync(path.join(os.tmpdir(), "harness-inst-bin-"));
+    const saved = {
+      GOBIN: process.env.GOBIN,
+      PIPX_BIN_DIR: process.env.PIPX_BIN_DIR,
+      PATH: process.env.PATH,
+    };
+    try {
+      const dummyName = "dummy-harness-gobin-tool";
+      const dummyPath = path.join(tmpBin, dummyName);
+      fs.writeFileSync(dummyPath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      process.env.GOBIN = tmpBin;
+      process.env.PATH = "/usr/bin:/bin";
+      assert.equal(
+        isPresent(dummyName),
+        true,
+        "isPresent locates executable in GOBIN even when omitted from PATH",
+      );
+      assert.equal(
+        isPresent("definitely-missing-bin-xyz-999"),
+        false,
+        "negative control: non-existent executable returns false",
+      );
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+      fs.rmSync(tmpBin, { recursive: true, force: true });
+    }
   }
 };
