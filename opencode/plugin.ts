@@ -2333,7 +2333,7 @@ export default {
             node: {
               type: "string",
               description:
-                "The stage to take or to close, for claim and finish.",
+                'The stage to take or to close, for claim and finish. Standard stages in order: recon, enumeration, analysis, validation, evidence, report (scope-validation is approved via approve-scope). There is no stage named "verification"; use "validation".',
             },
             owner: {
               type: "string",
@@ -2343,7 +2343,7 @@ export default {
               type: "array",
               items: { type: "string" },
               description:
-                "The findings the verification stage covers, for claim. A finding can only be verified if the stage covered it.",
+                'The findings the "validation" stage covers, for claim on node="validation". A finding can only be verified if node="validation" covered it and finished with role="verification-agent" citing the cyber_verification action="attest" observationId(s).',
             },
             lease: {
               type: "string",
@@ -2703,7 +2703,7 @@ export default {
       editor.add({
         name: "cyber_finding",
         description:
-          "Record a claim with the observations that back it. A finding carries its evidence, its source citations, the controls that were observed and its limitations. It stays unverified until an independent verification stage says otherwise.",
+          'Record a claim with the observations that back it. A finding carries its evidence, its source citations, the controls that were observed and its limitations. It stays unverified until an independent session attests it via cyber_verification action="attest" and node="validation" completes with role="verification-agent".',
         input: {
           type: "object",
           properties: {
@@ -2791,7 +2791,7 @@ export default {
             verificationId: {
               type: "string",
               description:
-                "The observation of the independent verification, for action verify. It must come from the verification stage, and it must not be the evidence of the finding itself.",
+                'The observationId returned by cyber_verification action="attest" (called from a distinct session, e.g. a verification subagent), for action verify. It must be recorded in the completed node="validation" stage under role="verification-agent", and must not be a raw command observation or the finding\'s own evidence.',
             },
           },
           required: ["action"],

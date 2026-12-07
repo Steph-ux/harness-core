@@ -61,6 +61,33 @@ module.exports = async ({ assert, jiti }) => {
   await loadPlugin(plugin, fixture.ctx);
   assert.ok(fixture.tools.has("cyber_mission"), "the engagement is driven by a tool");
   assert.ok(fixture.tools.has("cyber_finding"), "the ledger is a tool");
+  const missionTool = fixture.tools.get("cyber_mission");
+  const findingTool = fixture.tools.get("cyber_finding");
+  assert.match(
+    missionTool.input.properties.node.description,
+    /validation/,
+    "cyber_mission node schema names the validation stage",
+  );
+  assert.match(
+    missionTool.input.properties.findingIds.description,
+    /cyber_verification/,
+    "cyber_mission findingIds schema points to cyber_verification",
+  );
+  assert.match(
+    findingTool.description,
+    /validation[\s\S]*cyber_verification|cyber_verification[\s\S]*validation/,
+    "cyber_finding description names cyber_verification and validation",
+  );
+  assert.match(
+    findingTool.input.properties.verificationId.description,
+    /cyber_verification/,
+    "cyber_finding verificationId schema points to cyber_verification action=attest",
+  );
+  assert.match(
+    findingTool.input.properties.verificationId.description,
+    /validation/,
+    "cyber_finding verificationId schema names node=validation",
+  );
 
   const mission = (input) =>
     fixture.tools.get("cyber_mission").execute(input, {
@@ -128,9 +155,14 @@ module.exports = async ({ assert, jiti }) => {
   );
   assert.ok(lease, "the stage is taken with a lease");
   await assert.rejects(
+    () => mission({ action: "claim", node: "verification", owner: "verification-agent" }),
+    /Node not ready: unknown stage "verification".*validation/,
+    "claiming non-existent stage 'verification' explains valid stage names including validation",
+  );
+  await assert.rejects(
     () => mission({ action: "claim", node: "analysis", owner: "analysis-agent" }),
-    /Node not ready/,
-    "a stage whose dependency is not closed cannot be taken",
+    /Node not ready: stage "analysis" waits on unfinished dependencies: enumeration/,
+    "a stage whose dependency is not closed names the unfinished dependencies",
   );
   await mission({
     action: "finish",
@@ -332,8 +364,8 @@ module.exports = async ({ assert, jiti }) => {
   );
   await assert.rejects(
     () => finding({ action: "verify", id: createdFinding.id }),
-    /Independent verification-stage evidence is required/,
-    "a finding cannot be verified before the verification stage",
+    /Independent verification-stage evidence is required.*validation.*verification-agent/,
+    "a finding cannot be verified before the validation stage completes",
   );
 
   // The verification stage is independent, and it links the findings.

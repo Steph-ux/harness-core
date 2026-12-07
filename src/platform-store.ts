@@ -658,18 +658,33 @@ export class PlatformStore {
       const m = this.mission(scope, id);
       if (m.state === "CLOSED") throw new Error("Mission is closed");
       const n = m.nodes.find((n) => n.id === node);
-      if (
-        !n ||
-        n.id === "scope-validation" ||
-        n.state !== "PENDING" ||
-        n.dependsOn.some(
-          (dep) =>
-            !m.nodes.some(
-              (d) => d.id === dep && ["COMPLETED", "SKIPPED"].includes(d.state),
-            ),
-        )
-      )
-        throw new Error("Node not ready: scope, state or dependency gate");
+      if (!n) {
+        const valid = m.nodes
+          .filter((x) => x.id !== "scope-validation")
+          .map((x) => x.id)
+          .join(", ");
+        throw new Error(
+          `Node not ready: unknown stage "${node}" (valid stages: ${valid})`,
+        );
+      }
+      if (n.id === "scope-validation")
+        throw new Error(
+          'Node not ready: "scope-validation" must be approved via approve-scope, not claimed',
+        );
+      if (n.state !== "PENDING")
+        throw new Error(
+          `Node not ready: stage "${node}" is ${n.state}, expected PENDING`,
+        );
+      const blocking = n.dependsOn.filter(
+        (dep) =>
+          !m.nodes.some(
+            (d) => d.id === dep && ["COMPLETED", "SKIPPED"].includes(d.state),
+          ),
+      );
+      if (blocking.length)
+        throw new Error(
+          `Node not ready: stage "${node}" waits on unfinished dependencies: ${blocking.join(", ")}`,
+        );
       const lease = newId();
       this.db
         .prepare(
@@ -1583,7 +1598,9 @@ export class PlatformStore {
           (r: any) => r.role === "verification-agent" && r.evidence?.length,
         )
       )
-        throw new Error("Independent verification-stage evidence is required");
+        throw new Error(
+          'Independent verification-stage evidence is required: finish prior stages, produce a harness:verification attestation from a distinct session, then complete stage "validation" with role "verification-agent", findingIds, and the attestation observationId(s)',
+        );
       if (
         !this.db
           .prepare(
@@ -1592,7 +1609,7 @@ export class PlatformStore {
           .get(f.missionId, scope, f.id, verification.attempt)
       )
         throw new Error(
-          "Finding was not included in the completed verification checkpoint",
+          'Finding was not included in the completed validation checkpoint (pass its id in findingIds when claiming stage "validation")',
         );
       if (
         !f.sources.length ||
@@ -1612,7 +1629,7 @@ export class PlatformStore {
         )
       )
         throw new Error(
-          "Choose an independent verification observation from the completed validation checkpoint",
+          'Choose an independent verification observation from the completed validation checkpoint (pass the harness:verification attestation observationId recorded under role "verification-agent")',
         );
       const observation = this.evidenceStore.evidence(scope, [verificationId])[0];
       if (!observation.success)
@@ -1621,7 +1638,9 @@ export class PlatformStore {
       try {
         attestation = JSON.parse(observation.output);
       } catch {
-        throw new Error("A linked verification attestation is required");
+        throw new Error(
+          "A linked verification attestation is required (pass the harness:verification attestation observationId, not a raw command observation)",
+        );
       }
       if (
         !attestation ||
