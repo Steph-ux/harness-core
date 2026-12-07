@@ -139,20 +139,31 @@ export function buildTaskTreeSnapshot(params: {
   const flat: TaskTreeSnapshotNode[] = [];
   const visited = new Set<string>();
   const MAX_TREE_DEPTH = 12;
-  const walk = (nodes: readonly TaskNode[], depth: number) => {
+  const walk = (nodes: readonly TaskNode[], depth: number, parentTitle = "") => {
     if (depth > MAX_TREE_DEPTH) return;
     for (const node of nodes) {
       if (!node || typeof node.id !== "string" || visited.has(node.id)) continue;
       visited.add(node.id);
+      const rawTitle = sanitizeTerminalText(node.title, 160);
+      let displayTitle = rawTitle;
+      if (depth > 0 && parentTitle) {
+        if (
+          rawTitle.startsWith(`${parentTitle} — `) ||
+          rawTitle.startsWith(`${parentTitle} - `)
+        ) {
+          displayTitle =
+            rawTitle.slice(parentTitle.length + 3).trim() || rawTitle;
+        }
+      }
       flat.push({
         id: sanitizeTerminalText(node.id, 128),
-        title: sanitizeTerminalText(node.title, 160),
+        title: displayTitle,
         status: node.status,
         depth,
         evidenceCount: Array.isArray(node.evidence) ? node.evidence.length : 0,
         reason: node.reason ? sanitizeTerminalText(node.reason, 120) : null,
       });
-      if (node.children?.length) walk(node.children, depth + 1);
+      if (node.children?.length) walk(node.children, depth + 1, rawTitle);
     }
   };
   walk(params.tree, 0);
@@ -170,17 +181,31 @@ export function buildTaskTreeSnapshot(params: {
 
   let kept = flat;
   if (flat.length > maxNodes) {
-    const activeIndices: number[] = [];
+    const inProgressIndices: number[] = [];
+    const pendingIndices: number[] = [];
     const completedIndices: number[] = [];
+    const blockedIndices: number[] = [];
     for (let i = 0; i < flat.length; i += 1) {
-      if (flat[i].status === "completed") completedIndices.push(i);
-      else activeIndices.push(i);
+      const st = flat[i].status;
+      if (st === "in-progress") inProgressIndices.push(i);
+      else if (st === "pending") pendingIndices.push(i);
+      else if (st === "completed") completedIndices.push(i);
+      else blockedIndices.push(i);
     }
-    const keptSet = new Set<number>(activeIndices.slice(0, maxNodes));
-    const remaining = maxNodes - keptSet.size;
-    if (remaining > 0) {
-      for (const idx of completedIndices.slice(-remaining)) keptSet.add(idx);
+    const keptSet = new Set<number>();
+    const addBucket = (indices: number[]) => {
+      for (const idx of indices) {
+        if (keptSet.size >= maxNodes) break;
+        keptSet.add(idx);
+      }
+    };
+    addBucket(inProgressIndices);
+    addBucket(pendingIndices);
+    const remainingForDone = maxNodes - keptSet.size;
+    if (remainingForDone > 0) {
+      addBucket(completedIndices.slice(-remainingForDone));
     }
+    addBucket(blockedIndices);
     kept = flat.filter((_, idx) => keptSet.has(idx));
   }
   return {

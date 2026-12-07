@@ -368,6 +368,65 @@ module.exports = async ({ assert, jiti }) => {
         "active/open branch stays visible even after >24 completed tasks",
       );
 
+      // Sidebar compacts redundant parent prefix on child steps and keeps in-progress/pending ahead of blocked
+      const prefixTree = [
+        {
+          id: "p-long",
+          title: "host:long-domain.example.test",
+          status: "in-progress",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [
+            {
+              id: "c-tls",
+              title: "host:long-domain.example.test — tls",
+              status: "pending",
+              dependsOn: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              children: [],
+            },
+          ],
+        },
+      ];
+      const prefixSnap = buildTaskTreeSnapshot({ tasks: [prefixTree[0], prefixTree[0].children[0]], tree: prefixTree });
+      assert.equal(prefixSnap.nodes[1].title, "tls", "child strips duplicated parent prefix for compact sidebar display");
+
+      const blockedFlood = [
+        ...Array.from({ length: 30 }, (_, i) => ({
+          id: `blk-${i}`,
+          title: `Blocked ${i}`,
+          status: "blocked",
+          reason: "out of scope",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        })),
+        {
+          id: "live-active",
+          title: "Live in-progress branch",
+          status: "in-progress",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        },
+        {
+          id: "live-pending",
+          title: "Live pending branch",
+          status: "pending",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        },
+      ];
+      const floodSnap = buildTaskTreeSnapshot({ tasks: blockedFlood, tree: blockedFlood, maxNodes: 24 });
+      assert.ok(floodSnap.nodes.some((n) => n.id === "live-active"), "in-progress branch beats blocked tasks in snapshot");
+      assert.ok(floodSnap.nodes.some((n) => n.id === "live-pending"), "pending branch beats blocked tasks in snapshot");
+
       // Concurrent lock retry succeeds when a live lock clears briefly, and still fails when permanently held
       const { Worker } = require("node:worker_threads");
       const lockFile = path.join(state, `tasks-${scope}.json.lock`);
@@ -565,6 +624,69 @@ module.exports = async ({ assert, jiti }) => {
 
       const pluginSource = fs.readFileSync(path.join(CORE, "opencode", "plugin.ts"), "utf8");
       assert.match(pluginSource, /knowledge\.sessionScope\(sid\)/, "plugin RPC scope lookup falls back to KnowledgeStore.sessionScope");
+
+      // cyber_tasks action=assets isolates old-mission entities from newer missions in the same workspace scope
+      store.upsertSession({
+        id: "ses_old_client",
+        scope,
+        cwd: workspace,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      });
+      const oldObs = store.recordObservation({
+        id: "obs-old-client-1",
+        sessionId: "ses_old_client",
+        scope,
+        tool: "shell",
+        input: {},
+        output: "old client host",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.upsertEntity(scope, {
+        type: "host",
+        key: "old-client.test",
+        observationIds: [oldObs.id],
+      });
+      await new Promise((r) => setTimeout(r, 15));
+      const newClientCtx = { ...context, sessionID: "ses_new_client" };
+      store.upsertSession({
+        id: "ses_new_client",
+        scope,
+        cwd: workspace,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      });
+      const newMission = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Fresh Client Audit",
+          boundaries: "new-target.test only",
+          root: path.join(workspace, "eng-fresh-client"),
+        }, newClientCtx)).content,
+      );
+      const newObs = store.recordObservation({
+        id: "obs-new-client-1",
+        sessionId: "ses_new_client",
+        scope,
+        tool: "shell",
+        input: {},
+        output: "new client host",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.upsertEntity(scope, {
+        type: "host",
+        key: "new-target.test",
+        observationIds: [newObs.id],
+      });
+      const isolatedAssets = JSON.parse(
+        (await tool.execute({ action: "assets" }, newClientCtx)).content,
+      );
+      const isolatedTitles = tasks.list(scope, newMission.id).map((t) => t.title);
+      assert.ok(isolatedAssets.assets === 1, "assets seeds only entity belonging to current mission/session");
+      assert.ok(isolatedTitles.includes("host:new-target.test"), "current mission entity is seeded");
+      assert.ok(!isolatedTitles.some((t) => t.includes("old-client.test")), "older client entity does not leak into new mission");
     } finally {
       if (typeof unload === "function") unload();
     }

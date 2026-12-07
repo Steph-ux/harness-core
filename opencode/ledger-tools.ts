@@ -209,6 +209,26 @@ export function addLedgerTools(editor: any, s: any) {
         const existing = new Set(
           s.taskStore.list(scope, missionId).map((entry: any) => entry.title),
         );
+        const missionStart = mission ? Date.parse(mission.created) : NaN;
+        const sessionObsIds = new Set<string>();
+        if (
+          mission &&
+          typeof context?.sessionID === "string" &&
+          context.sessionID.trim() &&
+          typeof s.knowledge?.observationsForSession === "function"
+        ) {
+          try {
+            for (const obs of s.knowledge.observationsForSession(
+              context.sessionID,
+              scope,
+              200,
+            )) {
+              if (typeof obs?.id === "string") sessionObsIds.add(obs.id);
+            }
+          } catch {
+            /* Calling session may have no observations recorded yet. */
+          }
+        }
         const seen = new Set<string>();
         const assets = [
           "host",
@@ -225,6 +245,17 @@ export function addLedgerTools(editor: any, s: any) {
         ]
           .flatMap((type) => s.platform.entities(scope, { type, limit: 100 }))
           .filter((asset: any) => {
+            if (mission) {
+              const updatedAt = Date.parse(String(asset.updated ?? ""));
+              const fromMissionTime =
+                Number.isFinite(missionStart) &&
+                Number.isFinite(updatedAt) &&
+                updatedAt >= missionStart;
+              const fromCallingSession =
+                Array.isArray(asset.observationIds) &&
+                asset.observationIds.some((id: string) => sessionObsIds.has(id));
+              if (!fromMissionTime && !fromCallingSession) return false;
+            }
             const title = `${asset.type}:${asset.key}`.slice(0, 200);
             if (existing.has(title) || seen.has(title)) return false;
             seen.add(title);
