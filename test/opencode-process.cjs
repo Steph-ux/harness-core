@@ -405,11 +405,57 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
           "unknown",
           "processStatus refuses PID reuse when stored identity mismatches /proc identity",
         );
-      } finally {
+        // Wave 1 audit (#8): ProcessRegistry uses withFileLock (stale PID lock recovery + symlink lock refusal).
+    const lockPath = path.join(state, "processes.json.lock");
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999999, createdAt: Date.now() }),
+      { mode: 0o600 },
+    );
+    const staleRecovered = registry.prune("project-stale-test");
+    assert.deepEqual(staleRecovered.archived, [], "stale dead-PID lock is recovered cleanly via withFileLock");
+    assert.equal(fs.existsSync(lockPath), false, "recovered lock file is removed after completion");
+    const dummyTarget = path.join(workspace, "lock-symlink-target.txt");
+    fs.writeFileSync(dummyTarget, "x");
+    fs.symlinkSync(dummyTarget, lockPath);
+    try {
+      assert.throws(
+        () => registry.prune("project-symlink-test"),
+        /Linked or special harness paths are not allowed/,
+        "symlinked process registry lock is refused",
+      );
+    } finally {
+      fs.rmSync(lockPath, { force: true });
+    }
+
+  } finally {
         try {
           dummy.kill("SIGKILL");
         } catch {}
       }
+    }
+
+    // Wave 1 audit (#8): ProcessRegistry uses withFileLock (stale PID lock recovery + symlink lock refusal).
+    const lockPath = path.join(state, "processes.json.lock");
+    fs.writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999999, createdAt: Date.now() }),
+      { mode: 0o600 },
+    );
+    const staleRecovered = registry.prune("project-stale-test");
+    assert.deepEqual(staleRecovered.archived, [], "stale dead-PID lock is recovered cleanly via withFileLock");
+    assert.equal(fs.existsSync(lockPath), false, "recovered lock file is removed after completion");
+    const dummyTarget = path.join(workspace, "lock-symlink-target.txt");
+    fs.writeFileSync(dummyTarget, "x");
+    fs.symlinkSync(dummyTarget, lockPath);
+    try {
+      assert.throws(
+        () => registry.prune("project-symlink-test"),
+        /Linked or special harness paths are not allowed/,
+        "symlinked process registry lock is refused",
+      );
+    } finally {
+      fs.rmSync(lockPath, { force: true });
     }
 
   } finally {

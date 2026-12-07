@@ -1088,16 +1088,22 @@ export class InvestigationStore {
     fs.mkdirSync(stateRoot, { recursive: true });
   }
 
-  private file(scope: string): string {
+  private file(scope: string, missionId?: string): string {
     if (!/^[a-z][a-z0-9-]{0,95}$/.test(scope))
       throw new Error("Invalid investigation scope");
+    if (missionId !== undefined && missionId !== "") {
+      if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(missionId))
+        throw new Error("Invalid investigation mission id");
+      return path.join(this.stateRoot, `investigation-${scope}-${missionId}.json`);
+    }
     return path.join(this.stateRoot, `investigation-${scope}.json`);
   }
 
-  private load(scope: string): InvestigationData {
+  private load(scope: string, missionId?: string): InvestigationData {
     try {
-      assertPlainPath(this.file(scope));
-      const value = JSON.parse(fs.readFileSync(this.file(scope), "utf8"));
+      const target = this.file(scope, missionId);
+      assertPlainPath(target);
+      const value = JSON.parse(fs.readFileSync(target, "utf8"));
       if (
         !value ||
         typeof value !== "object" ||
@@ -1221,21 +1227,26 @@ export class InvestigationStore {
     );
   }
 
-  private mutate<T>(scope: string, fn: (data: InvestigationData) => T): T {
-    const lock = `${this.file(scope)}.lock`;
+  private mutate<T>(
+    scope: string,
+    fn: (data: InvestigationData) => T,
+    missionId?: string,
+  ): T {
+    const target = this.file(scope, missionId);
+    const lock = `${target}.lock`;
     const fd = this.acquireLock(lock);
     try {
       fs.writeSync(
         fd,
         JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
       );
-      const data = this.load(scope);
+      const data = this.load(scope, missionId);
       const result = fn(data);
       if (data.hypotheses.length > MAX_HYPOTHESES)
         throw new Error("Hypothesis capacity reached");
       if (data.surfaces.length > MAX_SURFACES)
         throw new Error("Surface capacity reached");
-      atomicWrite(this.file(scope), JSON.stringify(data, null, 1));
+      atomicWrite(target, JSON.stringify(data, null, 1));
       return result;
     } finally {
       const held = fs.fstatSync(fd);
@@ -1251,33 +1262,48 @@ export class InvestigationStore {
     }
   }
 
-  hypotheses(scope: string): Hypothesis[] {
-    return this.load(scope).hypotheses.map((h) => normalizeHypothesis(h));
+  hypotheses(scope: string, missionId?: string): Hypothesis[] {
+    return this.load(scope, missionId).hypotheses.map((h) =>
+      normalizeHypothesis(h),
+    );
   }
 
-  coverage(scope: string): SurfaceCoverage[] {
-    return this.load(scope).surfaces.map((s) => cloneSurface(s));
+  coverage(scope: string, missionId?: string): SurfaceCoverage[] {
+    return this.load(scope, missionId).surfaces.map((s) => cloneSurface(s));
   }
 
-  proposeHypothesis(scope: string, text: string, id?: string): Hypothesis {
+  proposeHypothesis(
+    scope: string,
+    text: string,
+    id?: string,
+    missionId?: string,
+  ): Hypothesis {
     if (typeof text !== "string" || !text.trim())
       throw new Error("Hypothesis text is required");
     const trimmed = text.trim().slice(0, MAX_TEXT);
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const h = tracker.propose(id ?? newId(), trimmed, now());
-      data.hypotheses = [...tracker.list()];
-      return h;
-    });
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const h = tracker.propose(id ?? newId(), trimmed, now());
+        data.hypotheses = [...tracker.list()];
+        return h;
+      },
+      missionId,
+    );
   }
 
-  testHypothesis(scope: string, id: string): Hypothesis {
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const h = tracker.test(id, now());
-      data.hypotheses = [...tracker.list()];
-      return h;
-    });
+  testHypothesis(scope: string, id: string, missionId?: string): Hypothesis {
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const h = tracker.test(id, now());
+        data.hypotheses = [...tracker.list()];
+        return h;
+      },
+      missionId,
+    );
   }
 
   evidenceHypothesis(
@@ -1285,13 +1311,18 @@ export class InvestigationStore {
     id: string,
     observationId: string,
     outputHash: string,
+    missionId?: string,
   ): Hypothesis {
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const h = tracker.addEvidence(id, observationId, now(), outputHash);
-      data.hypotheses = [...tracker.list()];
-      return h;
-    });
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const h = tracker.addEvidence(id, observationId, now(), outputHash);
+        data.hypotheses = [...tracker.list()];
+        return h;
+      },
+      missionId,
+    );
   }
 
   controlHypothesis(
@@ -1299,74 +1330,126 @@ export class InvestigationStore {
     id: string,
     observationId: string,
     outputHash: string,
+    missionId?: string,
   ): Hypothesis {
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const h = tracker.addControl(id, observationId, now(), outputHash);
-      data.hypotheses = [...tracker.list()];
-      return h;
-    });
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const h = tracker.addControl(id, observationId, now(), outputHash);
+        data.hypotheses = [...tracker.list()];
+        return h;
+      },
+      missionId,
+    );
   }
 
-  refuteHypothesis(scope: string, id: string, observationId: string): Hypothesis {
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const h = tracker.refute(id, observationId, now());
-      data.hypotheses = [...tracker.list()];
-      return h;
-    });
+  refuteHypothesis(
+    scope: string,
+    id: string,
+    observationId: string,
+    missionId?: string,
+  ): Hypothesis {
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const h = tracker.refute(id, observationId, now());
+        data.hypotheses = [...tracker.list()];
+        return h;
+      },
+      missionId,
+    );
   }
 
   /** Advance stale hypotheses and persist the transition. */
-  tick(scope: string, nowMs: number): Hypothesis[] {
-    return this.mutate(scope, (data) => {
-      const tracker = new HypothesisTracker(data.hypotheses);
-      const stale = tracker.tick(nowMs);
-      data.hypotheses = [...tracker.list()];
-      return stale;
-    });
+  tick(scope: string, nowMs: number, missionId?: string): Hypothesis[] {
+    return this.mutate(
+      scope,
+      (data) => {
+        const tracker = new HypothesisTracker(data.hypotheses);
+        const stale = tracker.tick(nowMs);
+        data.hypotheses = [...tracker.list()];
+        return stale;
+      },
+      missionId,
+    );
   }
 
-  addSurface(scope: string, id: string, label: string): void {
+  addSurface(
+    scope: string,
+    id: string,
+    label: string,
+    missionId?: string,
+  ): void {
     if (typeof label !== "string" || !label.trim())
       throw new Error("Surface label is required");
     const trimmed = label.trim().slice(0, MAX_TEXT);
-    this.mutate(scope, (data) => {
-      const map = CoverageMap.fromEntries(data.surfaces);
-      map.add(id, trimmed);
-      data.surfaces = map.entries();
-    });
+    this.mutate(
+      scope,
+      (data) => {
+        const map = CoverageMap.fromEntries(data.surfaces);
+        map.add(id, trimmed);
+        data.surfaces = map.entries();
+      },
+      missionId,
+    );
   }
 
-  startSurface(scope: string, id: string): void {
-    this.mutate(scope, (data) => {
-      const map = CoverageMap.fromEntries(data.surfaces);
-      map.start(id);
-      data.surfaces = map.entries();
-    });
+  startSurface(scope: string, id: string, missionId?: string): void {
+    this.mutate(
+      scope,
+      (data) => {
+        const map = CoverageMap.fromEntries(data.surfaces);
+        map.start(id);
+        data.surfaces = map.entries();
+      },
+      missionId,
+    );
   }
 
-  completeSurface(scope: string, id: string, evidence: string[]): void {
-    this.mutate(scope, (data) => {
-      const map = CoverageMap.fromEntries(data.surfaces);
-      map.complete(id, evidence);
-      data.surfaces = map.entries();
-    });
+  completeSurface(
+    scope: string,
+    id: string,
+    evidence: string[],
+    missionId?: string,
+  ): void {
+    this.mutate(
+      scope,
+      (data) => {
+        const map = CoverageMap.fromEntries(data.surfaces);
+        map.complete(id, evidence);
+        data.surfaces = map.entries();
+      },
+      missionId,
+    );
   }
 
-  blockSurface(scope: string, id: string, reason: string): void {
+  blockSurface(
+    scope: string,
+    id: string,
+    reason: string,
+    missionId?: string,
+  ): void {
     if (typeof reason !== "string" || !reason.trim())
       throw new Error("A blocked surface requires a reason");
     const trimmed = reason.trim().slice(0, MAX_TEXT);
-    this.mutate(scope, (data) => {
-      const map = CoverageMap.fromEntries(data.surfaces);
-      map.block(id, trimmed);
-      data.surfaces = map.entries();
-    });
+    this.mutate(
+      scope,
+      (data) => {
+        const map = CoverageMap.fromEntries(data.surfaces);
+        map.block(id, trimmed);
+        data.surfaces = map.entries();
+      },
+      missionId,
+    );
   }
 
-  coverageSummary(scope: string): ReturnType<CoverageMap["summary"]> {
-    return CoverageMap.fromEntries(this.load(scope).surfaces).summary();
+  coverageSummary(
+    scope: string,
+    missionId?: string,
+  ): ReturnType<CoverageMap["summary"]> {
+    return CoverageMap.fromEntries(this.load(scope, missionId).surfaces).summary();
   }
 }
 

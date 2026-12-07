@@ -548,6 +548,8 @@ export const ROUTES: readonly Route[] = [
       "jadx",
       "ssl pinning",
       "certificate pinning",
+      "jailbreak detection",
+      "jailbroken",
     ],
     hint: "Static first; runtime or pinning only on the authorized test device.",
     label: "mobile",
@@ -776,11 +778,18 @@ export const ROUTES: readonly Route[] = [
       "agent app",
       "modele de langage",
       "ollama",
+      "ollama api",
       "vllm",
-      "chatbot",
+      "vllm api",
+      "openai api",
+      "llm api",
+      "ai chatbot",
+      "llm chatbot",
       "rag",
+      "rag api",
       "guardrail",
-      "jailbreak",
+      "llm jailbreak",
+      "jailbreak prompt",
       "system prompt",
       "mcp tool poisoning",
       "garak",
@@ -1279,11 +1288,20 @@ function renderMatchedBlock(chosen: Route[]): { block: string; included: Route[]
   return { block: [header, ...lines, footer].join("\n"), included };
 }
 
-/** One row, so the injection stays a decision and not a library. */
-export function routeFor(text: string, limit = 1): Routing {
+const GENERIC_API_TRIGGERS = new Set(["api", "endpoint", "rest"]);
+
+function scoreRoutes(text: string): {
+  haystack: string;
+  scored: { route: Route; hits: number; weight: number; isGenericOnly: boolean }[];
+  noise: boolean;
+} {
   const haystack = normalise(text.replace(/\s+/g, " ").slice(0, 4000));
   const scored = ROUTES.map((route) => {
     const matched = deduplicateMatches(haystack, route.triggers);
+    const isGenericOnly =
+      route.id === "api" &&
+      matched.length > 0 &&
+      matched.every((t) => GENERIC_API_TRIGGERS.has(normalise(t)));
     return {
       route,
       hits: matched.length,
@@ -1292,17 +1310,27 @@ export function routeFor(text: string, limit = 1): Routing {
         (sum, trigger) => sum + normalise(trigger).length,
         0,
       ),
+      isGenericOnly,
     };
   })
     .filter((entry) => entry.hits > 0)
     .sort(
-      (left, right) => right.weight - left.weight || right.hits - left.hits,
+      (left, right) =>
+        Number(left.isGenericOnly) - Number(right.isGenericOnly) ||
+        right.weight - left.weight ||
+        right.hits - left.hits,
     );
-
+  const maxHits = scored.reduce((m, e) => Math.max(m, e.hits), 0);
   // A pasted document carries incidental words — an ASN table with "role" in
   // a header, a phone number next to "reverse". One hit inside a long text is
   // noise: the map stays available, no skill is forced.
-  const noise = haystack.length > 800 && (scored[0]?.hits ?? 0) < 2;
+  const noise = haystack.length > 800 && maxHits < 2;
+  return { haystack, scored, noise };
+}
+
+/** One row, so the injection stays a decision and not a library. */
+export function routeFor(text: string, limit = 1): Routing {
+  const { scored, noise } = scoreRoutes(text);
   const maxRoutes = Number.isSafeInteger(limit) ? Math.max(1, limit) : 1;
 
   const chosen = noise
@@ -1325,6 +1353,16 @@ export function routeFor(text: string, limit = 1): Routing {
     ],
     block,
   };
+}
+
+/** Return skill groups for every non-noise enforced route matched in `text`. */
+export function enforcedSkillGroupsFor(text: string): string[][] {
+  const { scored, noise } = scoreRoutes(text);
+  if (noise) return [];
+  return scored
+    .map((entry) => entry.route)
+    .filter((route) => Boolean(route.enforce && route.skills.length))
+    .map((route) => [...route.skills]);
 }
 
 /**

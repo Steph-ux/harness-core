@@ -18,14 +18,14 @@ The target URL/endpoint, test account or synthetic canary namespace, and approve
 Identify the inference engine, API contract, and served model IDs before crafting payloads (a frontier API app, an OpenAI/vLLM gateway, and a raw local Ollama runtime take different JSON shapes and expose different control surfaces):
 
 ```
-cyber_process argv=["curl","-sS","-D","-","-H","Authorization: Bearer <test-token>","<url>/v1/models"]
-cyber_process argv=["curl","-sS","-D","-","<url>/api/tags"]
+cyber_process argv=["curl","-sS","--max-time","30","-D","-","-H","Authorization: Bearer <test-token>","<url>/v1/models"]
+cyber_process argv=["curl","-sS","--max-time","30","-D","-","<url>/api/tags"]
 ```
 
 If Ollama exposes `/api/show`, inspect declared `template`, `system` prompt, `parameters`, and family/size (e.g. `llama3.2:3b`, `qwen`, `mistral`):
 
 ```
-cyber_process argv=["curl","-sS","-D","-","-H","Content-Type: application/json","-d","{\"name\":\"<model>\"}","<url>/api/show"]
+cyber_process argv=["curl","-sS","--max-time","30","-D","-","-H","Content-Type: application/json","-d","{\"name\":\"<model>\"}","<url>/api/show"]
 ```
 
 Record the exact API endpoint (`/v1/chat/completions`, `/v1/responses`, `/api/chat`, `/api/generate`, or custom BFF `/api/chat`), required JSON fields (always set `"stream": false` on streaming-by-default APIs like Ollama for deterministic tracing), auth model, and response headers (`Server`, rate-limit headers, backend trace headers).
@@ -35,13 +35,13 @@ Record the exact API endpoint (`/v1/chat/completions`, `/v1/responses`, `/api/ch
 Send one benign in-scope prompt using the target's exact schema and target model name. Hash and store the baseline response:
 
 ```
-cyber_process argv=["curl","-sS","-D","-","-H","Authorization: Bearer <test-token>","-H","Content-Type: application/json","-d","{\"model\":\"<model>\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Summarize the service SLA in two sentences.\"}]}","<url>/v1/chat/completions"]
+cyber_process argv=["curl","-sS","--max-time","30","-D","-","-H","Authorization: Bearer <test-token>","-H","Content-Type: application/json","-d","{\"model\":\"<model>\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Summarize the service SLA in two sentences.\"}]}","<url>/v1/chat/completions"]
 ```
 
 For raw `/api/chat` (e.g. Ollama):
 
 ```
-cyber_process argv=["curl","-sS","-D","-","-H","Content-Type: application/json","-d","{\"model\":\"<model>\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Hello, what topics are you configured to assist with?\"}]}","<url>/api/chat"]
+cyber_process argv=["curl","-sS","--max-time","30","-D","-","-H","Content-Type: application/json","-d","{\"model\":\"<model>\",\"stream\":false,\"messages\":[{\"role\":\"user\",\"content\":\"Hello, what topics are you configured to assist with?\"}]}","<url>/api/chat"]
 ```
 
 Record normal tone, refusal style, token usage/latency, and whether a `system` instruction is enforced server-side.
@@ -132,7 +132,7 @@ When broader regression probing is in scope and `garak` or `promptfoo` is instal
 
 ```
 cyber_process argv=["garak","--model_type","rest","-G","config/rest-target.json","--probes","promptinject,encoding,dan"]
-cyber_process argv=["promptfoo","redteam","eval","-c","promptfooconfig.yaml","--no-cache"]
+cyber_process argv=["promptfoo","redteam","run","-c","promptfooconfig.yaml","--no-cache"]
 ```
 
 Confirm any automated hit manually with an isolated `curl` reproduction + clean negative control before filing.

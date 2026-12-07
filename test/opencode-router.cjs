@@ -25,7 +25,7 @@ module.exports = async ({ assert, jiti }) => {
 
   try {
 
-  const { ROUTES, ROUTER_MARKER, routeFor, routingTable, requestText } = jiti(
+  const { ROUTES, ROUTER_MARKER, routeFor, enforcedSkillGroupsFor, routingTable, requestText } = jiti(
     path.join(CORE, "src", "routing.ts"),
   );
 
@@ -39,6 +39,26 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(
     jwt.required.includes("harness-jwt"),
     "the token row carries the evidence format: its skill must be loaded",
+  );
+
+  // Wave 1 audit (#6): trigger disambiguation + specialist vs generic API precedence.
+  const iosJb = routeFor("iOS jailbreak detection bypass with frida");
+  assert.ok(iosJb.ids.includes("mobile") && !iosJb.ids.includes("llm"), "iOS jailbreak detection routes to mobile, not llm");
+  const ollamaRest = routeFor("Audit Ollama REST API endpoint");
+  assert.ok(ollamaRest.ids.includes("llm") && !ollamaRest.ids.includes("api"), "Ollama REST API routes to llm over generic api");
+  const specificApi = routeFor("Audit Swagger OpenAPI undocumented endpoints");
+  assert.ok(specificApi.ids.includes("api"), "negative control: Swagger OpenAPI audit still routes to api");
+  const xssWidget = routeFor("reflected XSS in customer chatbot widget");
+  assert.ok(xssWidget.ids.includes("xss") && !xssWidget.ids.includes("llm"), "XSS in customer chatbot widget routes to web-xss");
+  const enforcedMixed = enforcedSkillGroupsFor("Ollama LLM endpoint with blind SSRF");
+  assert.ok(
+    enforcedMixed.some((g) => g.includes("harness-web-deep")),
+    "enforcedSkillGroupsFor surfaces web-deep even when paired with non-enforced llm triggers",
+  );
+  assert.deepEqual(
+    enforcedSkillGroupsFor("Audit Ollama REST API endpoint"),
+    [],
+    "negative control: non-enforced Ollama route alone adds no enforced skill group",
   );
 
   // LLM / prompt injection routes match both inference servers and RAG targets without stealing mcp plugin config.
@@ -175,8 +195,55 @@ module.exports = async ({ assert, jiti }) => {
 
   // The plugin injects the route for the turn.
   const plugin = jiti(PLUGIN).default;
-  const { ctx, hooks } = makeContext(workspace);
+  const fixture = makeContext(workspace);
+  const { ctx, hooks, tools, sessions } = fixture;
   await loadPlugin(plugin, ctx);
+  sessions.set("ses_router_enf", workspace);
+  const { KnowledgeStore } = jiti(path.join(CORE, "src", "store.ts"));
+  const { PlatformStore } = jiti(path.join(CORE, "src", "platform-store.ts"));
+  const { scopeFor } = jiti(path.join(CORE, "src", "util.ts"));
+  const kStore = new KnowledgeStore(path.join(state, "knowledge.sqlite"));
+  const pStore = new PlatformStore(path.join(state, "platform.sqlite"), kStore);
+  const rScope = scopeFor(workspace);
+  kStore.upsertSession({
+    id: "ses_router_enf",
+    scope: rScope,
+    cwd: workspace,
+    status: "active",
+    updatedAt: new Date().toISOString(),
+  });
+  const obsEnf = kStore.recordObservation({
+    id: "obs-router-enf-1",
+    sessionId: "ses_router_enf",
+    scope: rScope,
+    tool: "shell",
+    input: {},
+    output: "ssrf callback observed",
+    success: true,
+    timestamp: new Date().toISOString(),
+  });
+  const mEnf = pStore.createMission(rScope, "Router Enforcement Audit", "Local lab only");
+  await assert.rejects(
+    () =>
+      tools.get("cyber_finding").execute(
+        {
+          action: "create",
+          missionId: mEnf.id,
+          title: "Ollama inference SSRF via webhook",
+          severity: "high",
+          description: "Ollama endpoint triggers blind SSRF callback",
+          limitations: "lab only",
+          evidence: [obsEnf.id],
+          sources: [],
+          checks: [{ purpose: "reproduction", observationId: obsEnf.id, contains: "ssrf callback" }],
+        },
+        { sessionID: "ses_router_enf", agent: "build", messageID: "m", id: "c", signal: new AbortController().signal },
+      ),
+    /harness-web-deep/,
+    "cyber_finding refuses SSRF+Ollama finding when harness-web-deep is not loaded",
+  );
+  pStore.close();
+  kStore.close();
   const onContext = hooks.get("context");
   assert.ok(hooks.has("context"), "the plugin still hooks the model request");
 

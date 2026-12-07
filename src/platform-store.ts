@@ -1243,12 +1243,23 @@ export class PlatformStore {
       !Array.isArray(p.sources) ||
       p.sources.length > 100 ||
       !Array.isArray(p.checks) ||
-      p.checks.length > 100
+      p.checks.length > 30
     )
       throw new Error("Invalid evidence/citations/checks");
     const observations = this.evidenceStore.evidence(scope, p.evidence);
     p.sources.forEach((id) => this.chunk(scope, id));
     for (const c of p.checks) {
+      if (typeof c.contains === "string" && c.contains.length > 200)
+        throw new Error(
+          "Finding check criterion must be at most 200 characters",
+        );
+      if (
+        typeof c.contains === "string" &&
+        redactText(c.contains) !== c.contains
+      )
+        throw new Error(
+          "Finding check criterion must not contain redactable secrets; use a non-secret substring",
+        );
       if (
         !["reproduction", "positive-control", "negative-control"].includes(
           c.purpose,
@@ -1498,7 +1509,7 @@ export class PlatformStore {
         )
       )
         throw new Error(
-          `Verification does not test the finding's declared criterion (got ${c.purpose}:${JSON.stringify(c.contains.slice(0, 80))}; declared: ${declared})`,
+          `Verification does not test the finding's declared criterion (got ${c.purpose}:${JSON.stringify(redactText(c.contains).slice(0, 80))}; declared: ${declared})`,
         );
     }
     for (const expected of finding.checks) {

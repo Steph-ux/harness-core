@@ -1165,5 +1165,23 @@ module.exports = async ({ assert, jiti }) => {
     "assembleInvestigation feeds rawHash to output-repeat stagnation detector",
   );
 
+  // Wave 1 audit: InvestigationStore isolates hypotheses & surfaces per missionId.
+  store.addSurface(scope, "auth", "Mission A Auth", "mission-a");
+  store.proposeHypothesis(scope, "Mission A SQLi", "hyp-a", "mission-a");
+  assert.equal(store.hypotheses(scope, "mission-b").length, 0, "mission-b sees no hypotheses from mission-a");
+  assert.equal(store.coverageSummary(scope, "mission-b").total, 0, "mission-b sees no surfaces from mission-a");
+  store.addSurface(scope, "auth", "Mission B Auth", "mission-b");
+  store.completeSurface(scope, "auth", ["obs-b1"], "mission-b");
+  const covA = store.coverageSummary(scope, "mission-a");
+  const covB = store.coverageSummary(scope, "mission-b");
+  assert.equal(covA.untested, 1, "mission-a retains its own untested surface");
+  assert.equal(covB.tested, 1, "mission-b tracks its own completed surface independently");
+  assert.equal(covB.untested, 0, "mission-b has no untested leak from mission-a");
+  assert.throws(
+    () => store.coverageSummary(scope, "../escape"),
+    /Invalid investigation mission id/,
+    "path-traversal mission ids are rejected",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

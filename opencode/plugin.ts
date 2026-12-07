@@ -243,7 +243,7 @@ export default {
       investigationBlock,
       INVESTIGATION_MARKER,
     } = await import(path.join(coreRoot(), "src", "investigation.ts"));
-    const { ROUTES, routeFor, requestText, ROUTER_MARKER } = await import(
+    const { ROUTES, routeFor, enforcedSkillGroupsFor, requestText, ROUTER_MARKER } = await import(
       path.join(coreRoot(), "src", "routing.ts")
     );
     const {
@@ -615,7 +615,10 @@ export default {
      * it, so the session record is the authority. The instance directory is
      * only a fallback.
      */
-    async function scopeOf(sessionID: string): Promise<string> {
+    async function scopeOf(
+      sessionID: string,
+      opts?: { touchLastActive?: boolean },
+    ): Promise<string> {
       if (!ctx?.session?.get) throw new Error("Session client unavailable");
       const found = await ctx.session.get({ sessionID });
       const directory = sessionDirectory(found);
@@ -626,7 +629,7 @@ export default {
       const scope = scopeFor(directory);
       scopeCache.set(sessionID, scope);
       sessionCwd.set(sessionID, directory);
-      lastActiveScope = scope;
+      if (opts?.touchLastActive !== false) lastActiveScope = scope;
       return scope;
     }
 
@@ -898,6 +901,16 @@ export default {
         // session finds the exact state instead of a narration about it.
         const proofSessionID = ensureSession(event.sessionID, scope);
         const mission = platform.active(scope, event.sessionID);
+        const isolated = Boolean(
+          mission && platform.hasPriorMissions(scope, mission.id),
+        );
+        const missionCutoff =
+          isolated && mission?.createdAt ? Date.parse(mission.createdAt) : NaN;
+        const afterCutoff = (timestamp: unknown) => {
+          if (!Number.isFinite(missionCutoff)) return true;
+          const ts = Date.parse(String(timestamp ?? ""));
+          return Number.isFinite(ts) && ts >= missionCutoff;
+        };
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
         // A read failure here must never hold the turn.
@@ -905,14 +918,16 @@ export default {
         let invState: any;
         let invSummary: any;
         try {
-          investigation.tick(scope, invNowMs);
-          const explicitCov = investigation.coverageSummary(scope);
+          investigation.tick(scope, invNowMs, mission?.id);
+          const explicitCov = investigation.coverageSummary(scope, mission?.id);
           const tasks = taskStore.list(scope, mission?.id);
           const coverage = mergedCoverageSummary(explicitCov, tasks);
           invState = assembleInvestigation({
-            observations: knowledge.observationsForSession(proofSessionID, scope, 30),
+            observations: knowledge
+              .observationsForSession(proofSessionID, scope, 30)
+              .filter((o: any) => afterCutoff(o?.timestamp)),
             tasks,
-            hypotheses: investigation.hypotheses(scope),
+            hypotheses: investigation.hypotheses(scope, mission?.id),
             coverage,
             nowMs: invNowMs,
           });
@@ -942,7 +957,9 @@ export default {
                 status: f.status,
               }));
           }
-          const rawEntities = platform.entities(scope, { limit: 60 });
+          const rawEntities = platform
+            .entities(scope, { limit: 60 })
+            .filter((ent: any) => afterCutoff(ent?.updated));
           if (rawEntities.length) {
             const grouped = new Map<string, { count: number; sample: string[] }>();
             for (const ent of rawEntities) {
@@ -974,7 +991,7 @@ export default {
                 boundaries: mission.boundaries,
                 state: mission.state,
                 ...(mission.createdAt ? { createdAt: mission.createdAt } : {}),
-                isolated: platform.hasPriorMissions(scope, mission.id),
+                isolated,
                 ...(mission.closed ? { closed: mission.closed } : {}),
                 stages: mission.nodes.map(({ id, state }: any) => ({
                   id,
@@ -992,7 +1009,11 @@ export default {
             })),
           processes: processes
             .withStatus(scope)
-            .filter((entry) => ["running", "unknown"].includes(entry.status))
+            .filter(
+              (entry) =>
+                ["running", "unknown"].includes(entry.status) &&
+                afterCutoff(entry.startedAt),
+            )
             .map((entry) => ({
               id: entry.id,
               command: entry.command.slice(0, 500),
@@ -1000,6 +1021,7 @@ export default {
             })),
           references: platform
             .memoryUses(scope, event.sessionID)
+            .filter((entry: any) => afterCutoff(entry?.timestamp))
             .slice(-20)
             .map((entry: any) => ({
               kind: entry.kind,
@@ -1518,7 +1540,7 @@ export default {
           let scope: string | undefined;
           if (sid) {
             try {
-              scope = await scopeOf(sid);
+              scope = await scopeOf(sid, { touchLastActive: false });
             } catch {
               scope = scopeCache.get(sid) ?? knowledge.sessionScope(sid);
             }
@@ -2679,14 +2701,17 @@ export default {
             // the model's memory for a procedure. The host hands the context
             // hook no request text, so the finding's own content is routed too.
             if (!isRouterOff()) {
-              const routed = routeFor(
-                [input.title, input.description, input.limitations]
-                  .filter((value: unknown) => typeof value === "string")
-                  .join("\n"),
-              );
+              const findingText = [
+                input.title,
+                input.description,
+                input.limitations,
+              ]
+                .filter((value: unknown) => typeof value === "string")
+                .join("\n");
+              const findingEnforced = enforcedSkillGroupsFor(findingText);
               const rawGroups = [
                 ...(routedRequiredGroups.get(context.sessionID) ?? []),
-                ...enforcedGroups(routed),
+                ...findingEnforced,
               ];
               const seenGroupKeys = new Set<string>();
               const groups: string[][] = [];
@@ -2729,7 +2754,7 @@ export default {
                 // Proof follows the finding, not the session topic. A recon
                 // note recorded during an exploit request does not owe a PoC.
                 const gaps = proofGaps({
-                  skills: enforcedGroups(routed).flat(),
+                  skills: findingEnforced.flat(),
                   evidence: cited,
                   captures,
                 });
@@ -3060,7 +3085,10 @@ export default {
             };
           }
           if (input.action === "prune") {
-            const pruned = processes.prune(scope);
+            const pruned = processes.prune(
+              scope,
+              workflow.activeCleanupProcessIds(scope),
+            );
             return {
               content: JSON.stringify({
                 ...pruned,

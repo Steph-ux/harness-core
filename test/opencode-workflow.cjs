@@ -590,11 +590,35 @@ module.exports = async ({ assert, jiti, skip }) => {
     const deadRec = registry.prepare(scope, "ses_dead", "true", work, 5000);
     const deadStored = registry.add({ ...deadRec, pid: 2147483647 });
     workflow.cleanupStarted(scope, deadCleanup.id, deadStored.id, false);
+    const pruneProtected = JSON.parse(
+      (await call("cyber_process", { action: "prune" })).content,
+    );
+    assert.ok(
+      pruneProtected.kept.includes(deadStored.id) &&
+        !pruneProtected.archived.includes(deadStored.id),
+      "cyber_process prune protects process referenced by active running cleanup",
+    );
     const deadResult = JSON.parse((await call("cyber_cleanup", { action: "result", id: deadCleanup.id })).content);
     assert.equal(
       deadResult.status,
       "failed",
       "cyber_cleanup result settles dead/unknown process without .result.json as failed instead of deadlocking",
+    );
+    const cleanPlanMissing = workflow.cleanupPlan(
+      scope,
+      snapshot.snapshot.id,
+      "Cleanup missing process settle test",
+      [process.execPath, "-e", "process.exit(0)"],
+      [process.execPath, "-e", "process.exit(1)"],
+    );
+    workflow.cleanupStarted(scope, cleanPlanMissing.id, "proc-missing-pruned", false);
+    const settledMissing = JSON.parse(
+      (await call("cyber_cleanup", { action: "result", id: cleanPlanMissing.id })).content,
+    );
+    assert.equal(
+      settledMissing.status,
+      "failed",
+      "cyber_cleanup action=result settles missing/pruned process cleanly to failed instead of throwing Unknown process",
     );
     const cleanSupPlan = workflow.cleanupPlan(
       scope,
@@ -1029,6 +1053,92 @@ module.exports = async ({ assert, jiti, skip }) => {
       sample.id,
       "a test file filed under preuves/fixtures is accepted",
     );
+
+    // Wave 1 audit (#7): createFinding refuses secret-bearing checks[].contains, aligns max checks/length,
+    // and verificationPayload error redacts unmatched criterion in thrown error.
+    const secretObs = obs("obs-secret-check", "auth token: badpass header returned", "ses_original");
+    assert.throws(
+      () =>
+        platform.createFinding(scope, {
+          missionId: m.id,
+          title: "Check redaction guard",
+          severity: "medium",
+          description: "Refuses redactable secret in contains",
+          limitations: "Unit fixture",
+          evidence: [secretObs.id],
+          sources: [],
+          checks: [
+            {
+              purpose: "reproduction",
+              observationId: secretObs.id,
+              contains: "token: badpass",
+            },
+          ],
+        }),
+      /must not contain redactable secrets/,
+      "createFinding rejects checks[].contains that changes under redactText",
+    );
+    assert.throws(
+      () =>
+        platform.createFinding(scope, {
+          missionId: m.id,
+          title: "Too many checks",
+          severity: "low",
+          description: "Over check cap",
+          limitations: "Unit fixture",
+          evidence: [okay.id],
+          sources: [],
+          checks: Array.from({ length: 31 }, () => ({
+            purpose: "reproduction",
+            observationId: okay.id,
+            contains: "Étape de laboratoire",
+          })),
+        }),
+      /Invalid evidence\/citations\/checks/,
+      "createFinding aligns check array cap to 30",
+    );
+    assert.throws(
+      () =>
+        platform.createFinding(scope, {
+          missionId: m.id,
+          title: "Contains length cap",
+          severity: "low",
+          description: "Over contains length cap",
+          limitations: "Unit fixture",
+          evidence: [okay.id],
+          sources: [],
+          checks: [
+            {
+              purpose: "reproduction",
+              observationId: okay.id,
+              contains: "x".repeat(201),
+            },
+          ],
+        }),
+      /at most 200 characters/,
+      "createFinding caps checks[].contains at 200 characters",
+    );
+    const verifObsLeak = obs("obs-verif-leak", "auth token: secretleaktest header returned", "ses_verifier_leak");
+    const verifObsNeg = obs("obs-verif-neg", "NEGATIF témoin observé", "ses_verifier_leak");
+    let leakErr = "";
+    try {
+      platform.verificationPayload(scope, finding.id, "ses_verifier_leak", [
+        {
+          purpose: "reproduction",
+          observationId: verifObsLeak.id,
+          contains: "token: secretleaktest",
+        },
+        {
+          purpose: "negative-control",
+          observationId: verifObsNeg.id,
+          contains: "NEGATIF témoin",
+        },
+      ]);
+    } catch (e) {
+      leakErr = e instanceof Error ? e.message : String(e);
+    }
+    assert.match(leakErr, /<REDACTED>/, "checkVerification error redacts secret-bearing criterion");
+    assert.ok(!leakErr.includes("secretleaktest"), "checkVerification error never echoes unredacted secret");
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
     else process.env.HARNESS_TOOL_HOME = savedToolHome;

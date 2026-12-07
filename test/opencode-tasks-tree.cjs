@@ -687,6 +687,98 @@ module.exports = async ({ assert, jiti }) => {
       assert.ok(isolatedAssets.assets === 1, "assets seeds only entity belonging to current mission/session");
       assert.ok(isolatedTitles.includes("host:new-target.test"), "current mission entity is seeded");
       assert.ok(!isolatedTitles.some((t) => t.includes("old-client.test")), "older client entity does not leak into new mission");
+
+      // Wave 1 audit (#2/#3): intra-session mission switch ignores prior entities created in the same session,
+      // picks up entities created after mission.createdAt by other/subagent sessions, and capsule() filters observations.
+      const beforeM3Obs = store.recordObservation({
+        id: "obs-before-m3-same-ses",
+        sessionId: "ses_new_client",
+        scope,
+        tool: "shell",
+        input: {},
+        output: "client B prior session observation",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.upsertEntity(scope, {
+        type: "host",
+        key: "same-ses-old.test",
+        observationIds: [beforeM3Obs.id],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      const m3 = JSON.parse(
+        (await missionTool.execute({
+          action: "create",
+          title: "Third Client Audit",
+          boundaries: "subagent-new.test only",
+          root: path.join(workspace, "eng-third-client"),
+        }, newClientCtx)).content,
+      );
+      await new Promise((r) => setTimeout(r, 15));
+      store.upsertSession({
+        id: "ses_subagent_new",
+        scope,
+        cwd: workspace,
+        status: "active",
+        updatedAt: new Date().toISOString(),
+      });
+      const subObs = store.recordObservation({
+        id: "obs-subagent-m3",
+        sessionId: "ses_subagent_new",
+        scope,
+        tool: "shell",
+        input: {},
+        output: "subagent observation in M3",
+        success: true,
+        timestamp: new Date().toISOString(),
+      });
+      platform.upsertEntity(scope, {
+        type: "host",
+        key: "subagent-new.test",
+        observationIds: [subObs.id],
+      });
+      await tool.execute({ action: "assets" }, newClientCtx);
+      const m3Titles = tasks.list(scope, m3.id).map((t) => t.title);
+      assert.ok(
+        !m3Titles.some((t) => t.includes("same-ses-old.test")),
+        "same-session entity from before mission switch does not leak via sessionObsIds",
+      );
+      assert.ok(
+        m3Titles.includes("host:subagent-new.test"),
+        "post-mission subagent entity is planted when using mission.createdAt",
+      );
+      const { capsule } = jiti(path.join(CORE, "src/capsule.ts"));
+      const m3Full = platform.mission(scope, m3.id);
+      const isolatedCap = capsule(tasks, store, scope, "ses_new_client", {
+        mission: {
+          id: m3Full.id,
+          title: m3Full.title,
+          boundaries: m3Full.boundaries,
+          state: m3Full.state,
+          createdAt: m3Full.createdAt,
+          isolated: true,
+          stages: [],
+        },
+      });
+      assert.ok(
+        !isolatedCap.observations.some((o) => o.id === beforeM3Obs.id),
+        "isolated capsule excludes prior-mission observations from the same session",
+      );
+      const unisolatedCap = capsule(tasks, store, scope, "ses_new_client", {
+        mission: {
+          id: m3Full.id,
+          title: m3Full.title,
+          boundaries: m3Full.boundaries,
+          state: m3Full.state,
+          createdAt: m3Full.createdAt,
+          isolated: false,
+          stages: [],
+        },
+      });
+      assert.ok(
+        unisolatedCap.observations.some((o) => o.id === beforeM3Obs.id),
+        "negative control: non-isolated capsule preserves session observations",
+      );
     } finally {
       if (typeof unload === "function") unload();
     }

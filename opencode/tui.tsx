@@ -1,5 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { For, Show, createEffect, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, untracked } from "solid-js";
 import { spawn } from "node:child_process";
 import { HarnessTasks } from "./rpc.mjs";
 import {
@@ -23,6 +23,7 @@ export default Plugin.define({
     );
     let inFlight: Promise<void> | undefined;
     let inFlightKey: string | undefined;
+    let lastObservedKey = currentTarget().key;
     let requestSeq = 0;
     let inMenu = false;
     let disposed = false;
@@ -213,8 +214,14 @@ export default Plugin.define({
         typeof sessionID === "string" && sessionID.trim()
           ? sessionID.trim()
           : null;
-      if (next !== activeSessionId()) {
+      if (next !== untracked(activeSessionId)) {
         setActiveSessionId(next);
+        setSnapshot(null);
+        setError(null);
+      }
+      const key = currentTarget().key;
+      if (key !== lastObservedKey) {
+        lastObservedKey = key;
         void refresh(true);
       }
     };

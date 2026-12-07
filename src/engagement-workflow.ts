@@ -990,6 +990,29 @@ export class EngagementWorkflow {
       return c;
     });
   }
+  activeCleanupProcessIds(scope: string): Set<string> {
+    const ids = new Set<string>();
+    const rows = this.db
+      .prepare("SELECT payload FROM workflow_cleanup WHERE scope=?")
+      .all(scope) as { payload: unknown }[];
+    for (const row of rows) {
+      try {
+        const c = JSON.parse(String(row.payload));
+        if (c && (c.status === "running" || c.status === "verifying")) {
+          if (typeof c.processId === "string" && c.processId)
+            ids.add(c.processId);
+          if (
+            typeof c.verificationProcessId === "string" &&
+            c.verificationProcessId
+          )
+            ids.add(c.verificationProcessId);
+        }
+      } catch {
+        /* ignore malformed cleanup rows */
+      }
+    }
+    return ids;
+  }
   cleanupResult(
     scope: string,
     id: string,

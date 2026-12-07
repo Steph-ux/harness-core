@@ -398,12 +398,24 @@ export function withFileLock<T>(
   lock: string,
   fn: () => T,
   busyMessage = "Concurrent update; retry from the current state",
+  options?: { waitMs?: number },
 ): T {
   const resolved = path.resolve(lock);
   assertPlainPath(resolved);
   fs.mkdirSync(path.dirname(resolved), { recursive: true, mode: 0o700 });
+  const waitMs =
+    options?.waitMs !== undefined &&
+    Number.isFinite(options.waitMs) &&
+    options.waitMs > 0
+      ? options.waitMs
+      : undefined;
+  const deadline = waitMs !== undefined ? Date.now() + waitMs : undefined;
   let fd = -1;
-  for (let attempt = 0; attempt <= FILE_LOCK_RETRY_MS.length; attempt += 1) {
+  for (
+    let attempt = 0;
+    waitMs !== undefined || attempt <= FILE_LOCK_RETRY_MS.length;
+    attempt += 1
+  ) {
     assertPlainPath(resolved);
     try {
       fd = fs.openSync(resolved, "wx", 0o600);
@@ -489,8 +501,12 @@ export function withFileLock<T>(
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       }
     }
-    if (attempt < FILE_LOCK_RETRY_MS.length)
+    if (deadline !== undefined) {
+      if (Date.now() >= deadline) break;
+      Atomics.wait(FILE_LOCK_WAIT, 0, 0, 25);
+    } else if (attempt < FILE_LOCK_RETRY_MS.length) {
       Atomics.wait(FILE_LOCK_WAIT, 0, 0, FILE_LOCK_RETRY_MS[attempt]);
+    }
   }
   if (fd < 0) throw new Error(busyMessage);
   try {

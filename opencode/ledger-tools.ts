@@ -209,7 +209,14 @@ export function addLedgerTools(editor: any, s: any) {
         const existing = new Set(
           s.taskStore.list(scope, missionId).map((entry: any) => entry.title),
         );
-        const missionStart = mission ? Date.parse(mission.created) : NaN;
+        const missionStart = mission?.createdAt
+          ? Date.parse(mission.createdAt)
+          : NaN;
+        const isolated = Boolean(
+          mission &&
+            typeof s.platform?.hasPriorMissions === "function" &&
+            s.platform.hasPriorMissions(scope, mission.id),
+        );
         const sessionObsIds = new Set<string>();
         if (
           mission &&
@@ -223,6 +230,10 @@ export function addLedgerTools(editor: any, s: any) {
               scope,
               200,
             )) {
+              if (isolated && Number.isFinite(missionStart)) {
+                const ts = Date.parse(String(obs?.timestamp ?? ""));
+                if (!Number.isFinite(ts) || ts < missionStart) continue;
+              }
               if (typeof obs?.id === "string") sessionObsIds.add(obs.id);
             }
           } catch {
@@ -398,14 +409,22 @@ export function addLedgerTools(editor: any, s: any) {
     },
     execute: async (input: any, context: any) => {
       const scope = await s.scopeOf(context.sessionID);
+      const mission = s.platform.active(scope, context.sessionID);
+      const missionId = mission?.id;
+      const isolated = Boolean(
+        mission &&
+          typeof s.platform?.hasPriorMissions === "function" &&
+          s.platform.hasPriorMissions(scope, mission.id),
+      );
+      const missionCutoff =
+        isolated && mission?.createdAt ? Date.parse(mission.createdAt) : NaN;
       const action = String(input.action);
       const op = String(input.op ?? "");
 
       if (action === "status") {
         const nowMs = Date.now();
-        s.investigation.tick(scope, nowMs);
-        const explicitCov = s.investigation.coverageSummary(scope);
-        const missionId = s.platform.active(scope, context.sessionID)?.id;
+        s.investigation.tick(scope, nowMs, missionId);
+        const explicitCov = s.investigation.coverageSummary(scope, missionId);
         const tasks = s.taskStore.list(scope, missionId);
         const coverage =
           typeof s.mergedCoverageSummary === "function"
@@ -413,14 +432,17 @@ export function addLedgerTools(editor: any, s: any) {
             : explicitCov.total > 0
               ? explicitCov
               : s.taskCoverageSummary(tasks);
+        const recentObs = s.knowledge
+          .observationsForSession(context.sessionID, scope, 30)
+          .filter((o: any) => {
+            if (!Number.isFinite(missionCutoff)) return true;
+            const ts = Date.parse(o?.timestamp ?? "");
+            return Number.isFinite(ts) && ts >= missionCutoff;
+          });
         const state = s.assembleInvestigation({
-          observations: s.knowledge.observationsForSession(
-            context.sessionID,
-            scope,
-            30,
-          ),
+          observations: recentObs,
           tasks,
-          hypotheses: s.investigation.hypotheses(scope),
+          hypotheses: s.investigation.hypotheses(scope, missionId),
           coverage,
           nowMs,
         });
@@ -437,7 +459,9 @@ export function addLedgerTools(editor: any, s: any) {
       if (action === "hypothesis") {
         if (op === "list")
           return {
-            content: JSON.stringify(s.investigation.hypotheses(scope)),
+            content: JSON.stringify(
+              s.investigation.hypotheses(scope, missionId),
+            ),
           };
         if (op === "propose") {
           if (!input.text)
@@ -445,7 +469,12 @@ export function addLedgerTools(editor: any, s: any) {
           assertOptionalLedgerId(input.id, "hypothesis");
           return {
             content: JSON.stringify(
-              s.investigation.proposeHypothesis(scope, input.text, input.id),
+              s.investigation.proposeHypothesis(
+                scope,
+                input.text,
+                input.id,
+                missionId,
+              ),
             ),
           };
         }
@@ -453,7 +482,7 @@ export function addLedgerTools(editor: any, s: any) {
         if (op === "test")
           return {
             content: JSON.stringify(
-              s.investigation.testHypothesis(scope, input.id),
+              s.investigation.testHypothesis(scope, input.id, missionId),
             ),
           };
         if (op === "evidence" || op === "control" || op === "refute") {
@@ -477,6 +506,7 @@ export function addLedgerTools(editor: any, s: any) {
                     input.id,
                     input.observationId,
                     outputHash,
+                    missionId,
                   )
                 : op === "control"
                   ? s.investigation.controlHypothesis(
@@ -484,11 +514,13 @@ export function addLedgerTools(editor: any, s: any) {
                       input.id,
                       input.observationId,
                       outputHash,
+                      missionId,
                     )
                   : s.investigation.refuteHypothesis(
                       scope,
                       input.id,
                       input.observationId,
+                      missionId,
                     ),
             ),
           };
@@ -498,8 +530,7 @@ export function addLedgerTools(editor: any, s: any) {
 
       if (action === "surface") {
         if (op === "list") {
-          const ec = s.investigation.coverageSummary(scope);
-          const missionId = s.platform.active(scope, context.sessionID)?.id;
+          const ec = s.investigation.coverageSummary(scope, missionId);
           const tasks = s.taskStore.list(scope, missionId);
           return {
             content: JSON.stringify(
@@ -515,18 +546,18 @@ export function addLedgerTools(editor: any, s: any) {
           if (!input.label) throw new Error("add requires a surface label");
           assertOptionalLedgerId(input.id, "surface");
           const id = input.id ?? `surface-${Date.now().toString(36)}`;
-          s.investigation.addSurface(scope, id, input.label);
+          s.investigation.addSurface(scope, id, input.label, missionId);
           return { content: JSON.stringify({ added: id }) };
         }
         if (!input.id) throw new Error(`${op} requires a surface id`);
         if (op === "start") {
-          s.investigation.startSurface(scope, input.id);
+          s.investigation.startSurface(scope, input.id, missionId);
           return { content: JSON.stringify({ started: input.id }) };
         }
         if (op === "block") {
           if (!input.reason)
             throw new Error("a blocked surface requires a reason");
-          s.investigation.blockSurface(scope, input.id, input.reason);
+          s.investigation.blockSurface(scope, input.id, input.reason, missionId);
           return { content: JSON.stringify({ blocked: input.id }) };
         }
         if (op === "complete") {
@@ -537,7 +568,12 @@ export function addLedgerTools(editor: any, s: any) {
             throw new Error(
               "surface evidence must be successful observations",
             );
-          s.investigation.completeSurface(scope, input.id, input.evidence);
+          s.investigation.completeSurface(
+            scope,
+            input.id,
+            input.evidence,
+            missionId,
+          );
           return { content: JSON.stringify({ tested: input.id }) };
         }
         throw new Error(`unknown surface op ${op}`);

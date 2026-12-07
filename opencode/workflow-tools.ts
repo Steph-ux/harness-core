@@ -226,8 +226,19 @@ export function addWorkflowTools(editor: any, s: any) {
             : cleanup.processId;
         if (!processId)
           throw new Error("Cleanup has no active process to inspect");
-        const record = s.processes.get(scope, processId),
-          outcome = s.verifiedOutcome(record),
+        let record: any;
+        try {
+          record = s.processes.get(scope, processId);
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            /Unknown process/.test(error.message)
+          ) {
+            return s.workflow.cleanupResult(scope, i.id, processId, false);
+          }
+          throw error;
+        }
+        const outcome = s.verifiedOutcome(record),
           liveStatus = s.processStatus(record);
         if (outcome && outcome.status !== "running")
           return s.workflow.cleanupResult(

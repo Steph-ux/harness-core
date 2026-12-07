@@ -16,7 +16,7 @@ Approved `host:port` only. Every command via `cyber_process` `argv`. Read-only a
 ### 1. TLS version and cipher enumeration
 
 ```
-cyber_process argv=["testssl.sh","--quiet","--color","0","--jsonfile","evidence/tls-scan.json","https://<host>"]
+cyber_process argv=["testssl.sh","--quiet","--color","0","--overwrite","--jsonfile","evidence/tls-scan.json","https://<host>"]
 ```
 
 If `testssl.sh` is absent, fall back to `nmap`:
@@ -76,7 +76,7 @@ Extract and parse:
 cyber_process argv=["openssl","s_client","-connect","<host>:443","-servername","<host>"]
 ```
 
-Pipe to `openssl x509 -text -noout` or parse directly. Check:
+Save the certificate output or run `openssl x509 -in <cert.pem> -text -noout` via a separate `cyber_process` `argv` call (never build shell pipes). Check:
 
 | Check | Command | Finding if |
 |---|---|---|
@@ -111,6 +111,8 @@ If source/evidence is available, check for weak crypto patterns:
 cyber_process argv=["grep","-rnE","ECB|DES|MD5|SHA1|Math\\.random|rand\\(\\)|alg.*none","<evidence-dir>/"]
 ```
 
+Note: `grep` returns exit code `1` when zero matches are found — exit `1` means no weak pattern was found, not a tool failure.
+
 JWT algorithm confusion:
 
 ```
@@ -124,6 +126,8 @@ If accepted with `alg: none` → JWT algorithm confusion candidate.
 ```
 cyber_process argv=["grep","-rnE","BEGIN (RSA |EC )?PRIVATE KEY|-----BEGIN PRIVATE","<evidence-dir>/"]
 ```
+
+Note: `grep` returns exit code `1` when zero matches are found — exit `1` means no exposed key was found, not a tool failure.
 
 Private keys in source/config/error responses = key exposure candidate.
 
@@ -149,14 +153,16 @@ Classify each audited endpoint into 3 deterministic tiers:
 ### 8. Negative controls
 
 ```
-cyber_process argv=["openssl","s_client","-connect","<host>:443","-servername","<host>","-tls1_3","-cipher","TLS_AES_256_GCM_SHA384"]
+cyber_process argv=["openssl","s_client","-connect","<host>:443","-servername","<host>","-tls1_3","-ciphersuites","TLS_AES_256_GCM_SHA384"]
 ```
 
 | Control | Probe | Expected |
 |---|---|---|
-| TLS 1.3 + strong cipher | `-tls1_3` with AES-256-GCM | connection succeeds |
+| TLS 1.3 + strong cipher | `-tls1_3` with `-ciphersuites TLS_AES_256_GCM_SHA384` | connection succeeds |
 | TLS 1.0 attempt | `-tls1` | rejected (if properly configured) |
 | Self-signed cert | openssl verify | chain validation fails |
+| SSH KEX (no weak algos) | sshamble scan -p 22 <host> | modern KEX only; no ssh-rsa or group1-sha1 |
+| JWT alg: none rejected | forged alg:none Bearer token | 401/403 rejection on protected endpoint |
 
 ### Stop
 

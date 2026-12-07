@@ -11,6 +11,7 @@ import {
   now,
   redactText,
   resolveNodeExecutable,
+  withFileLock,
 } from "./util";
 export interface ProcessRecord {
   id: string;
@@ -45,10 +46,7 @@ export interface ProcessOutcome {
 }
 export const DEFAULT_DEADLINE_MS = 120000,
   MAX_DEADLINE_MS = 600000;
-const LOCK_STALE_MS = 30_000,
-  LOCK_WAIT_MS = 2000,
-  LOCK_POLL_MS = 10,
-  lockSleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+const LOCK_WAIT_MS = 2000;
 export function spawnTraced(
   command: string,
   options: {
@@ -299,85 +297,13 @@ export class ProcessRegistry {
   private archiveFile() {
     return path.join(this.stateRoot, "processes-archive.json");
   }
-  private staleLock(lock: string): boolean {
-    try {
-      assertPlainPath(lock);
-      const stat = fs.statSync(lock);
-      if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) return true;
-      const raw = fs.readFileSync(lock, "utf8").trim();
-      if (!raw) return false;
-      const meta = JSON.parse(raw) as { pid?: unknown; identity?: unknown };
-      if (
-        typeof meta?.pid === "number" &&
-        Number.isInteger(meta.pid) &&
-        meta.pid > 0
-      ) {
-        if (!processAlive(meta.pid)) return true;
-        if (typeof meta.identity === "string" && meta.identity) {
-          const current = processIdentity(meta.pid);
-          if (current && current !== meta.identity) return true;
-        }
-      }
-      return false;
-    } catch {
-      return false;
-    }
-  }
   private withLock<T>(fn: () => T): T {
-    fs.mkdirSync(this.stateRoot, { recursive: true, mode: 0o700 });
-    const lock = `${this.file()}.lock`;
-    assertPlainPath(lock);
-    const deadline = Date.now() + LOCK_WAIT_MS;
-    let fd: number | undefined;
-    while (fd === undefined) {
-      try {
-        fd = fs.openSync(lock, "wx", 0o600);
-        fs.writeFileSync(
-          fd,
-          JSON.stringify({
-            pid: process.pid,
-            identity: processIdentity(process.pid),
-            createdAt: now(),
-          }),
-        );
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        let recovered = false;
-        assertPlainPath(lock);
-        if (this.staleLock(lock)) {
-          try {
-            const before = fs.statSync(lock);
-            if (this.staleLock(lock)) {
-              const check = fs.statSync(lock);
-              if (
-                check.ino === before.ino &&
-                check.mtimeMs === before.mtimeMs
-              ) {
-                fs.unlinkSync(lock);
-                recovered = true;
-              }
-            }
-          } catch (unlinkErr) {
-            if ((unlinkErr as NodeJS.ErrnoException).code === "ENOENT")
-              recovered = true;
-          }
-        }
-        if (recovered) continue;
-        if (Date.now() >= deadline)
-          throw new Error("Concurrent process registry update; retry");
-        Atomics.wait(lockSleepBuffer, 0, 0, LOCK_POLL_MS);
-      }
-    }
-    try {
-      return fn();
-    } finally {
-      try {
-        fs.closeSync(fd);
-      } catch {}
-      try {
-        fs.unlinkSync(lock);
-      } catch {}
-    }
+    return withFileLock(
+      `${this.file()}.lock`,
+      fn,
+      "Concurrent process registry update; retry",
+      { waitMs: LOCK_WAIT_MS },
+    );
   }
   /**
    * A launch whose process is gone stays in the ledger as `unknown`: the
@@ -386,14 +312,14 @@ export class ProcessRegistry {
    * keeps them reports owned commands forever. Pruning moves them to the
    * archive with their last known status; the trace files are left untouched.
    */
-  prune(scope: string) {
+  prune(scope: string, protectedIds?: ReadonlySet<string>) {
     return this.withLock(() => {
       const all = this.readAll(),
         archived: string[] = [],
         kept: string[] = [];
       const remaining = all.filter((row) => {
         if (row.scope !== scope) return true;
-        if (processStatus(row) === "running") {
+        if (processStatus(row) === "running" || protectedIds?.has(row.id)) {
           kept.push(row.id);
           return true;
         }

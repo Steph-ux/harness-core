@@ -292,6 +292,11 @@ export function capsule(
   try {
     recent = knowledge
       .observationsForSession(sessionID, scope, obsLimit)
+      .filter((item) => {
+        if (!Number.isFinite(missionCutoff)) return true;
+        const ts = Date.parse(item.timestamp ?? "");
+        return Number.isFinite(ts) && ts >= missionCutoff;
+      })
       .map((item) => ({
         id: item.id,
         tool: item.tool,

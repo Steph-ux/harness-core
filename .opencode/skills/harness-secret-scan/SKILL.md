@@ -16,15 +16,15 @@ Every command goes through `cyber_process` with `argv`. Do not build a shell str
 ### 1. Redacted scan, optional independent engine
 
 ```
-cyber_process argv=["gitleaks","detect","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
+cyber_process argv=["gitleaks","detect","--no-git","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
 cyber_process argv=["trufflehog","filesystem","<synthetic-fixture-dir>","--json","--no-verification"]
-cyber_process argv=["kingfisher","scan","<evidence-dir>","--no-validate","--format","json"]
+cyber_process argv=["kingfisher","scan","<evidence-dir>","--no-validate","--redact","--format","json"]
 ```
 
-Default to `--no-validate` on `kingfisher` so scanning never contacts external providers implicitly; enable read-only validation only when explicitly operator-approved in scope, and never let raw secret values enter the ledger, findings, or logs.
-TruffleHog/Kingfisher JSON can contain raw secrets: scan synthetic fixtures first or pass through a reviewed redacting adapter before durable tracing;
+Use `--no-git` on directory/evidence scans (omit `--no-git` only when intentionally scanning git history of an approved cloned repo). Default to `--no-validate` and `--redact` on `kingfisher` so scanning never contacts external providers implicitly or records raw secret values; enable read-only validation only when explicitly operator-approved in scope, and never let raw secret values enter the ledger, findings, or logs.
+TruffleHog JSON can contain raw secrets: scan synthetic fixtures first or pass through a reviewed redacting adapter before durable tracing;
 if unavailable, mark that engine not-tested. Keep scanner outputs outside scan inputs.
-No shell `>`. Compute fingerprints locally through a protected redactor, never by printing values.
+No shell `>`. Compute SHA-256 digests locally via a file-reading script or redacting adapter that outputs only the digest (never pass raw secret values via `argv` or print them to stdout).
 
 ### 2. Classify
 
@@ -56,7 +56,7 @@ and one-shot identity proof or explicit validity `not-attempted`. The raw value 
 ### Engines
 
 ```
-cyber_process argv=["gitleaks","detect","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
+cyber_process argv=["gitleaks","detect","--no-git","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
 cyber_process argv=["trufflehog","filesystem","<synthetic-fixture-dir>","--json","--no-verification"]
 ```
 
@@ -88,7 +88,7 @@ Gitleaks and/or Trufflehog, actual inert-fixture control, SHA256, auth or `not-a
 Use a proven inert fixture as the negative control, not a directory name.
 
 ```
-cyber_process argv=["gitleaks","detect","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
+cyber_process argv=["gitleaks","detect","--no-git","--source","<evidence-dir>","--redact=100","--report-format","json","--report-path","<restricted-output-dir>/gitleaks.json","--no-banner","--exit-code","0"]
 ```
 
 No `pip install` during scan. No print. Identity call once if approved, then stop.
