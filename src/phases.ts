@@ -37,7 +37,9 @@ const RECON_TOOLS = new Set([
   "nmap", "masscan", "httpx", "dnsx", "subfinder", "amass",
   "whatweb", "wafw00f", "dig", "whois", "shodan", "censys",
   "theHarvester", "assetfinder", "bbot",
-  "fingerprintx", "tlsx", "naabu",
+  "fingerprintx", "tlsx", "naabu", "rustscan",
+  "gau", "waymore", "baddns", "aardwolf", "ardpscan",
+  "sshamble", "testssl", "testssl.sh",
 ]);
 
 const ENUMERATE_TOOLS = new Set([
@@ -49,8 +51,10 @@ const ENUMERATE_TOOLS = new Set([
   "cyber_source", "cyber_entity",
   "wpscan", "graphql-cop", "kiterunner", "kr",
   "enum4linux-ng", "ldapdomaindump", "rpcclient", "smbclient",
-  "snmpwalk", "onesixtyone", "jadx", "apktool",
-  "trivy", "gitleaks", "trufflehog",
+  "snmpwalk", "onesixtyone", "jadx", "apktool", "frida-tools",
+  "trivy", "gitleaks", "trufflehog", "kingfisher", "semgrep",
+  "prowler", "crane", "aws", "az", "binwalk", "exiftool",
+  "steghide", "foremost",
 ]);
 
 export const EXPLOIT_TOOLS_SET = new Set([
@@ -62,6 +66,7 @@ export const EXPLOIT_TOOLS_SET = new Set([
   "coercer", "mitm6", "krbrelayx", "ntlmrelayx", "kerbrute",
   "phpggc", "smuggler", "interactsh-client", "jwt_tool",
   "frida", "objection", "garak", "promptfoo", "poc-script",
+  "pacu", "hcxdumptool",
   "impacket-ntlmrelayx", "impacket-getST", "impacket-GetNPUsers",
   "impacket-GetUserSPNs", "impacket-rbcd", "impacket-mssqlclient",
 ]);
@@ -160,19 +165,28 @@ export function detectPhase(input: PhaseInput): OffensivePhase {
   if (input.confirmedFindings > 0 && postCount > 0) return "post-exploit";
 
   // Recent-window activity overrides set-cardinality lock-in when chronological
-  // tool calls are provided: repeated exploit calls after broad recon enter exploit.
+  // tool calls are provided: repeated exploit calls after broad recon enter exploit,
+  // while sustained enumeration after old exploit calls returns to enumerate.
   if (Array.isArray(input.recentTools) && input.recentTools.length > 0) {
     const classifiedTail = input.recentTools
       .map((t) => classifyToolPhase(t))
       .filter((p): p is OffensivePhase => p !== null)
       .slice(-8);
     let recentRecon = 0;
+    let recentEnum = 0;
     let recentExploit = 0;
     for (const p of classifiedTail) {
       if (p === "recon") recentRecon += 1;
+      else if (p === "enumerate") recentEnum += 1;
       else if (p === "exploit") recentExploit += 1;
     }
-    if (recentExploit >= 2 || (recentExploit > 0 && recentExploit >= recentRecon)) {
+    if (recentEnum > recentExploit && recentEnum >= recentRecon) {
+      return "enumerate";
+    }
+    if (
+      (recentExploit >= 2 && recentExploit >= recentEnum) ||
+      (recentExploit > 0 && recentExploit >= recentRecon && recentExploit >= recentEnum)
+    ) {
       return "exploit";
     }
   }

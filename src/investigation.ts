@@ -1703,7 +1703,7 @@ const PASSIVE_POC_TOOLS = new Set([
 ]);
 
 const POC_ARG_RE =
-  /(?:^|[\\/])pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)$/i;
+  /(?:^|[\\/])pocs?[\\/][^"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)$/i;
 
 function unwrapCommandTokens(rawTokens: readonly string[]): string[] {
   const tokens = rawTokens
@@ -1798,6 +1798,51 @@ function unwrapCommandTokens(rawTokens: readonly string[]): string[] {
   return tokens.slice(i);
 }
 
+function tokenizeCommandString(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaping = true;
+      hasToken = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
 function commandTokensFromObservation(obs: {
   tool: string;
   input?: unknown;
@@ -1815,7 +1860,7 @@ function commandTokensFromObservation(obs: {
       try {
         const parsed = JSON.parse(obs.output) as Record<string, unknown>;
         if (typeof parsed.command === "string" && parsed.command.trim()) {
-          return parsed.command.trim().split(/\s+/);
+          return tokenizeCommandString(parsed.command.trim());
         }
       } catch {
         /* Ignore non-JSON cyber_process output. */
@@ -1829,7 +1874,7 @@ function commandTokensFromObservation(obs: {
         : typeof input.cmd === "string"
           ? input.cmd
           : "";
-    if (raw.trim()) return raw.trim().split(/\s+/);
+    if (raw.trim()) return tokenizeCommandString(raw.trim());
   }
   return [];
 }
@@ -1850,6 +1895,16 @@ function isNonTerminalProcessObs(obs: {
     try {
       const parsed = JSON.parse(obs.output) as Record<string, unknown>;
       if (parsed.status === "running" || parsed.status === "queued") return true;
+      // Real publicProcess(stored) output from cyber_process action="run" omits `status`
+      // and carries `{ id, pid, command, ... }`: launching a background job is non-terminal.
+      if (
+        action === "run" &&
+        parsed.status === undefined &&
+        typeof parsed.id === "string" &&
+        typeof parsed.pid === "number"
+      ) {
+        return true;
+      }
     } catch {
       /* Ignore non-JSON cyber_process output. */
     }
@@ -1973,8 +2028,15 @@ export function assembleInvestigation(opts: {
     recentTools.push(resolved && resolved !== o.tool ? resolved : o.tool);
   }
 
+  const INVALID_FINDING_STATUSES = new Set([
+    "disproven",
+    "rejected",
+    "duplicate",
+    "false-positive",
+    "closed-false-positive",
+  ]);
   const activeFindings = (opts.findings ?? []).filter(
-    (f) => f.status !== "rejected" && f.status !== "closed-false-positive",
+    (f) => !INVALID_FINDING_STATUSES.has(String(f.status ?? "").toLowerCase()),
   );
   const confirmedHypTexts = new Set(
     opts.hypotheses

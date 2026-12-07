@@ -56,7 +56,7 @@ const CATALOG: InstallEntry[] = [
   { name: "kerbrute", method: "go", package: "github.com/ropnop/kerbrute@latest", description: "Kerberos username enumeration and password spraying" },
   { name: "chisel", method: "go", package: "github.com/jpillora/chisel@latest", description: "HTTP/WebSocket TCP/UDP tunnel for pivoting" },
   { name: "crane", method: "go", package: "github.com/google/go-containerregistry/cmd/crane@latest", description: "OCI container registry and manifest inspection CLI" },
-  { name: "ligolo-ng", method: "go", package: "github.com/nicocha30/ligolo-ng/cmd/proxy@latest", binaries: ["proxy", "ligolo-ng", "ligolo"], description: "TUN-based pivoting tunnel for internal networks" },
+  { name: "ligolo-ng", method: "go", package: "github.com/nicocha30/ligolo-ng/cmd/proxy@latest", binaries: ["ligolo-ng", "ligolo-proxy", "ligolo"], description: "TUN-based pivoting tunnel for internal networks" },
 
   // --- Python (pipx) ---
   { name: "bbot", method: "pipx", package: "bbot", description: "Attack surface mapping" },

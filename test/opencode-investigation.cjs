@@ -1307,5 +1307,68 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(inv.escalationFor("ADCS ESC8 NTLM relay")?.skills.includes("harness-ad-enum"), "ADCS gets harness-ad-enum");
   assert.ok(inv.escalationFor("JWT alg none forge")?.skills.includes("harness-jwt"), "JWT gets harness-jwt");
 
+  // Follow-up audit regressions: real publicProcess action=run output omits `status`,
+  // disproven/duplicate findings are excluded from DEEPEN/confirmedFindingsCount,
+  // and single-quoted paths with spaces remain intact.
+  const realLaunchObs = [1, 2, 3].map((i) => ({
+    tool: "cyber_process",
+    hash: `pubrun-${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    input: { action: "run", argv: ["sqlmap", "-u", `https://example.test/${i}`] },
+    output: JSON.stringify({
+      id: `proc-${i}`,
+      pid: 1000 + i,
+      command: `'sqlmap' '-u' 'https://example.test/${i}'`,
+      startedAt: new Date(nowMs).toISOString(),
+      trace: `/tmp/proc-${i}.log`,
+    }),
+  }));
+  const realLaunchState = assembleInvestigation({
+    observations: realLaunchObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(
+    realLaunchState.consecutiveExploitFailures,
+    0,
+    "real publicProcess action=run output (id+pid without status) does not trigger BACKTRACK",
+  );
+
+  const disprovenState = assembleInvestigation({
+    observations: [{ tool: "httpx", hash: "o1", success: true, timestamp: new Date(nowMs).toISOString() }],
+    tasks: [],
+    hypotheses: [],
+    findings: [
+      { id: "f1", title: "SQLi", severity: "high", status: "disproven" },
+      { id: "f2", title: "XSS", severity: "high", status: "rejected" },
+      { id: "f3", title: "SSRF", severity: "high", status: "duplicate" },
+    ],
+    coverage: mkCov({ total: 1, tested: 1, untested: 0 }),
+    nowMs,
+  });
+  assert.equal(disprovenState.confirmedFindingsCount ?? 0, 0, "disproven/rejected/duplicate findings excluded");
+  assert.ok(!directives(disprovenState).some((d) => d.text.includes("DEEPEN:")), "disproven findings do not trigger DEEPEN");
+
+  const spacedPocFail = [1, 2, 3].map((i) => ({
+    tool: "cyber_process",
+    hash: `sp-${i}`,
+    success: false,
+    timestamp: new Date(nowMs - (4 - i) * 1000).toISOString(),
+    input: { action: "read", id: `p-${i}` },
+    output: JSON.stringify({ status: "failed", exitCode: 1, command: "'python3' '/tmp/my dir/pocs/my poc.py'" }),
+  }));
+  const spacedState = assembleInvestigation({
+    observations: spacedPocFail,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(spacedState.consecutiveExploitFailures, 3, "quoted path with spaces counts toward failed PoC streak");
+  assert.ok(spacedState.toolsUsed.includes("poc-script"), "quoted path with spaces resolves to poc-script");
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

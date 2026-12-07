@@ -536,4 +536,17 @@ module.exports = async function phases({ assert, jiti }) {
     "recon",
     "negative control: recent recon-only activity remains in recon",
   );
+  assert.equal(
+    detectPhase({
+      ...baseInput,
+      toolsUsed: ["sqlmap", "ffuf", "gobuster"],
+      recentTools: ["sqlmap", "sqlmap", "ffuf", "ffuf", "ffuf", "gobuster", "gobuster", "gobuster"],
+    }),
+    "enumerate",
+    "sustained enumeration in recentTools transitions back to enumerate despite earlier exploit calls",
+  );
+  assert.equal(classifyToolPhase("pacu"), "exploit", "pacu classifies as exploit");
+  assert.equal(classifyToolPhase("hcxdumptool"), "exploit", "hcxdumptool classifies as exploit");
+  assert.equal(classifyToolPhase("gau"), "recon", "gau classifies as recon");
+  assert.equal(classifyToolPhase("prowler"), "enumerate", "prowler classifies as enumerate");
 };

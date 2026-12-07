@@ -152,4 +152,16 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(lookupInstall("netexec")?.binaries?.includes("nxc"), "netexec resolves nxc alias binary");
   assert.ok(lookupInstall("impacket")?.binaries?.includes("impacket-ntlmrelayx"), "impacket declares impacket-ntlmrelayx");
   assert.match(TOOL_NOTES.certipy ?? "", /ESC1-ESC16/, "TOOL_NOTES.certipy covers ESC1-ESC16");
+  assert.equal(
+    lookupInstall("ligolo-ng")?.binaries?.includes("proxy"),
+    false,
+    "ligolo-ng does not claim generic 'proxy' binary name",
+  );
+  for (const entry of all) {
+    assert.ok(
+      typeof TOOL_NOTES[entry.name.toLowerCase()] === "string" &&
+        TOOL_NOTES[entry.name.toLowerCase()].length > 0,
+      `TOOL_NOTES covers installable tool ${entry.name}`,
+    );
+  }
 };

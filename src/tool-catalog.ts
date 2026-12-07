@@ -156,6 +156,7 @@ export const TOOL_NOTES: Record<string, string> = {
   jadx: "Android APK/DEX to Java decompiler",
   apktool: "Android APK unpacking, smali disassembly and repackaging",
   frida: "Dynamic instrumentation toolkit for mobile and native apps",
+  "frida-tools": "Dynamic mobile and native instrumentation toolkit (frida, frida-ps, frida-trace)",
   objection: "Runtime mobile exploration powered by Frida",
   adb: "Android Debug Bridge for device and app inspection",
   commix: "Automated OS command injection detection and exploitation",

@@ -338,4 +338,36 @@ module.exports = async ({ assert, jiti }) => {
       `${exploitSkill} requires a PoC script in proofGaps`,
     );
   }
+
+  // Follow-up audit regressions: combined shell flags (-ec), inline interpreter flags (-c/-e/-m/-r),
+  // HTTP clients carrying headers/body mentioning pocs/, and hash/VCS tools.
+  for (const bypass of [
+    { command: 'bash -ec "echo pocs/fake.py"' },
+    { command: `python3 -c "print('pocs/fake.py')"` },
+    { command: `python3 -c "open('pocs/fake.py','w').write('1')"` },
+    { command: `node -e "console.log('pocs/fake.py')"` },
+    { command: "python3 -m http.server --directory pocs/fake.py" },
+    { command: 'curl -H "X-Ref: pocs/fake.py" https://example.test' },
+    { command: 'curl -d "pocs/fake.py" https://example.test' },
+    { command: "git status pocs/fake.py" },
+    { command: "sha256sum pocs/fake.py" },
+    { command: `bash -ec "python3 -c 'print(\\"pocs/fake.py\\")'"` },
+  ]) {
+    assert.equal(
+      isPocEvidence(bypass, "ok", "shell"),
+      false,
+      `inline/passive PoC spoof rejected: ${JSON.stringify(bypass)}`,
+    );
+  }
+  for (const valid of [
+    { command: "python3 -u pocs/real.py" },
+    { command: "node pocs/real.js -e foo" },
+    { command: 'bash -ec "python3 pocs/real.py"' },
+  ]) {
+    assert.equal(
+      isPocEvidence(valid, "ok", "shell"),
+      true,
+      `genuine PoC execution accepted: ${JSON.stringify(valid)}`,
+    );
+  }
 };

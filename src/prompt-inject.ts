@@ -207,10 +207,41 @@ const PASSIVE_SHELL_COMMANDS = new Set([
   "mv",
   "ln",
   "tee",
+  "curl",
+  "wget",
+  "git",
+  "sha256sum",
+  "md5sum",
+  "shasum",
+  "cksum",
+  "b2sum",
+  "du",
+  "df",
+  "readlink",
+  "realpath",
+  "basename",
+  "dirname",
+  "nl",
+  "od",
+  "xxd",
+  "hexdump",
+  "strings",
   ":",
   "false",
   "sleep",
 ]);
+
+const SCRIPT_INLINE_FLAGS: Record<string, RegExp> = {
+  python: /^-[a-z]*(?:c|m)$/i,
+  python3: /^-[a-z]*(?:c|m)$/i,
+  python2: /^-[a-z]*(?:c|m)$/i,
+  py: /^-[a-z]*(?:c|m)$/i,
+  node: /^(?:-[a-z]*(?:e|p)|--eval|--print)$/i,
+  nodejs: /^(?:-[a-z]*(?:e|p)|--eval|--print)$/i,
+  ruby: /^-[a-z]*e$/i,
+  perl: /^-[a-z]*e$/i,
+  php: /^-[a-z]*r$/i,
+};
 
 const SHELL_INTERPRETERS = new Set([
   "sh",
@@ -229,13 +260,54 @@ const SHELL_INTERPRETERS = new Set([
 const POC_SCRIPT_RE =
   /(?:^|[\s"'=:\\/])pocs?[\\/][^\s"'<>|]+\.(?:py|sh|js|mjs|ts|rb|php|ps1|go)\b/i;
 
+function tokenizeShellText(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaping = false;
+  let hasToken = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (escaping) {
+      current += ch;
+      escaping = false;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaping = true;
+      hasToken = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
 function tokensFromInput(input: unknown): string[] {
   if (typeof input === "string") {
-    return input
-      .trim()
-      .split(/\s+/)
-      .map((raw) => raw.replace(/^["']|["']$/g, ""))
-      .filter(Boolean);
+    return tokenizeShellText(input.trim()).filter(Boolean);
   }
   if (!input || typeof input !== "object") return [];
   const rec = input as Record<string, unknown>;
@@ -249,14 +321,10 @@ function tokensFromInput(input: unknown): string[] {
         ? rec.cmd
         : "";
   if (!cmd.trim()) return [];
-  return cmd
-    .trim()
-    .split(/\s+/)
-    .map((raw) => raw.replace(/^["']|["']$/g, ""))
-    .filter(Boolean);
+  return tokenizeShellText(cmd.trim()).filter(Boolean);
 }
 
-function leadingCommandName(input: unknown): string {
+function unwrappedTokensFromInput(input: unknown): string[] {
   const tokens = tokensFromInput(input);
   let i = 0;
   while (i < tokens.length) {
@@ -343,9 +411,33 @@ function leadingCommandName(input: unknown): string {
       i += 1;
       continue;
     }
-    return base;
+    return tokens.slice(i);
   }
-  return "";
+  return [];
+}
+
+function leadingCommandName(input: unknown): string {
+  const unwrapped = unwrappedTokensFromInput(input);
+  if (!unwrapped.length) return "";
+  return (unwrapped[0].split(/[\\/]/).pop() ?? "").toLowerCase();
+}
+
+function isInlineScriptInvocation(input: unknown): boolean {
+  const unwrapped = unwrappedTokensFromInput(input);
+  if (!unwrapped.length) return false;
+  const base = (unwrapped[0].split(/[\\/]/).pop() ?? "").toLowerCase();
+  const inlineFlag = SCRIPT_INLINE_FLAGS[base];
+  if (!inlineFlag) return false;
+  for (let i = 1; i < unwrapped.length; i++) {
+    const tok = unwrapped[i];
+    if (tok === "--") break;
+    if (!tok.startsWith("-")) {
+      // First positional arg is a script path: flags after it belong to the script itself.
+      break;
+    }
+    if (inlineFlag.test(tok)) return true;
+  }
+  return false;
 }
 
 function inlineShellPayload(commandInput: unknown, rawText: string): string | null {
@@ -353,14 +445,14 @@ function inlineShellPayload(commandInput: unknown, rawText: string): string | nu
     const rec = commandInput as Record<string, unknown>;
     if (Array.isArray(rec.argv)) {
       const idx = rec.argv.findIndex((t) =>
-        /^(?:-c|-lc|\/c|-command)$/i.test(String(t ?? "").trim()),
+        /^(?:-[a-z]*c|\/c|-command)$/i.test(String(t ?? "").trim()),
       );
       if (idx >= 0 && typeof rec.argv[idx + 1] === "string") {
         return rec.argv[idx + 1] as string;
       }
     }
   }
-  const m = /(?:^|\s)(?:-c|-lc|\/c|-command)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|([^\s;|&]+))/i.exec(
+  const m = /(?:^|\s)(?:-[a-z]*c|\/c|-command)\s+(?:"([\s\S]*?)"|'([\s\S]*?)'|([^\s;|&]+))/i.exec(
     rawText,
   );
   return m ? (m[1] ?? m[2] ?? m[3] ?? null) : null;
@@ -449,6 +541,7 @@ export function isPocEvidence(
   if (!extracted) return false;
   const leading = leadingCommandName(extracted.commandInput);
   if (leading && PASSIVE_SHELL_COMMANDS.has(leading)) return false;
+  if (isInlineScriptInvocation(extracted.commandInput)) return false;
 
   if (leading && SHELL_INTERPRETERS.has(leading)) {
     const inner = inlineShellPayload(extracted.commandInput, extracted.text);
@@ -460,6 +553,7 @@ export function isPocEvidence(
       return segments.some((seg) => {
         const segLead = leadingCommandName(seg);
         if (segLead && PASSIVE_SHELL_COMMANDS.has(segLead)) return false;
+        if (isInlineScriptInvocation(seg)) return false;
         return POC_SCRIPT_RE.test(sanitizeShellSegment(seg));
       });
     }
