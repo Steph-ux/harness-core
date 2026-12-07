@@ -325,6 +325,34 @@ module.exports = async ({ assert, jiti }) => {
   );
   assert.ok(Date.now() - startReDoS < 500, "parseLessonProposal runs in linear time");
 
+  // Wave 3 audit (#22): tight maxChars budget clamping & top-level JSON priority over >32 nested braces
+  const tightPrompt = lessonPrompt(
+    {
+      sessionId: "ses_tight",
+      scope,
+      observations: [good],
+    },
+    100,
+  );
+  assert.ok(tightPrompt.length <= 100, "lessonPrompt clamps cleanly when maxChars is smaller than preamble");
+
+  const manyNested = Array.from({ length: 40 }, () => "{a:{b:1}}").join(" ");
+  assert.deepEqual(
+    parseLessonProposal(`${manyNested} ${JSON.stringify({ knowledge: [], skills: [] })}`),
+    {
+      knowledge: [],
+      skills: [],
+      analysis: {
+        errors: [],
+        falsePositives: [],
+        unnecessaryActions: [],
+        toolChoices: [],
+        toolImprovements: [],
+      },
+    },
+    "parseLessonProposal keeps top-level parse budget separate from >32 nested brace pairs",
+  );
+
   const crossSessionOutcome = applyLessonProposal(
     knowledge,
     { propose: () => {} },

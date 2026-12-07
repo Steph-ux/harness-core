@@ -91,32 +91,48 @@ OBSERVATIONS:
   };
   const renderFenced = () =>
     fenceUntrusted("session-observations", json(data), nonce).fenced;
-  const fits = () => preamblePrefix.length + renderFenced().length <= totalBudget;
+  const emptyFenced = renderFenced();
+  let approxLen = preamblePrefix.length + emptyFenced.length;
+  if (approxLen > totalBudget) {
+    return `${preamblePrefix}${emptyFenced}`.slice(0, totalBudget);
+  }
+  const fits = (rendered = renderFenced()) =>
+    preamblePrefix.length + rendered.length <= totalBudget;
   for (const observation of snapshot.observations.slice(-100).reverse()) {
-    data.observations.unshift({
+    const entry = {
       ...observation,
       input: redact(observation.input),
       output: redactText(observation.output).slice(0, 5000),
-    });
-    if (!fits()) {
+    };
+    const itemLen = json(entry).length + 1;
+    if (approxLen + itemLen > totalBudget + 256) continue;
+    data.observations.unshift(entry);
+    const rendered = renderFenced();
+    if (!fits(rendered)) {
       data.observations.shift();
       continue;
     }
+    approxLen = preamblePrefix.length + rendered.length;
   }
   for (const message of (snapshot.messages ?? []).slice(-30).reverse()) {
-    data.messages.unshift({
+    const entry = {
       ...message,
       text: redactText(message.text).slice(0, 4000),
-    });
-    if (!fits()) {
+    };
+    const itemLen = json(entry).length + 1;
+    if (approxLen + itemLen > totalBudget + 256) continue;
+    data.messages.unshift(entry);
+    const rendered = renderFenced();
+    if (!fits(rendered)) {
       data.messages.shift();
       continue;
     }
+    approxLen = preamblePrefix.length + rendered.length;
   }
   for (const skill of (snapshot.knownSkills ?? [])
     .filter((entry) => entry && entry.status !== "deprecated")
     .slice(0, 10)) {
-    data.knownSkills.push({
+    const entry = {
       name: skill.name,
       description: skill.description,
       category: skill.category,
@@ -124,17 +140,19 @@ OBSERVATIONS:
       prerequisites: skill.prerequisites,
       procedure: skill.procedure,
       ...(skill.status ? { status: skill.status } : {}),
-    });
-    if (!fits()) {
+    };
+    const itemLen = json(entry).length + 1;
+    if (approxLen + itemLen > totalBudget + 256) continue;
+    data.knownSkills.push(entry);
+    const rendered = renderFenced();
+    if (!fits(rendered)) {
       data.knownSkills.pop();
       continue;
     }
+    approxLen = preamblePrefix.length + rendered.length;
   }
   if (snapshot.missionContext != null) {
-    const remaining = Math.max(
-      0,
-      totalBudget - preamblePrefix.length - renderFenced().length - 64,
-    );
+    const remaining = Math.max(0, totalBudget - approxLen - 64);
     const dataBudget = Math.max(0, totalBudget - preamblePrefix.length);
     const excerptLimit = Math.min(3000, Math.floor(dataBudget / 4), remaining);
     if (excerptLimit > 0) {
@@ -153,7 +171,8 @@ function extractFirstJsonObject(raw: string): unknown {
   const stack: number[] = [];
   let inString = false;
   let escaped = false;
-  let parseAttempts = 0;
+  let topAttempts = 0;
+  let nestedAttempts = 0;
   let firstValid: unknown = undefined;
   let hasValid = false;
   for (let i = 0; i < bounded.length; i += 1) {
@@ -172,8 +191,12 @@ function extractFirstJsonObject(raw: string): unknown {
       stack.push(i);
     } else if (ch === "}" && stack.length > 0) {
       const start = stack.pop()!;
-      if (parseAttempts < 32) {
-        parseAttempts += 1;
+      const head = bounded.slice(start + 1, Math.min(i + 1, start + 64)).trimStart()[0];
+      if (head !== '"' && head !== "}") continue;
+      const isTop = stack.length === 0;
+      if (isTop ? topAttempts < 32 : nestedAttempts < 32) {
+        if (isTop) topAttempts += 1;
+        else nestedAttempts += 1;
         try {
           const parsed = JSON.parse(bounded.slice(start, i + 1)) as any;
           if (!hasValid && parsed && typeof parsed === "object") {

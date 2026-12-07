@@ -17,11 +17,47 @@ function plainText(body: string): string {
     throw new Error("Binary source content is not supported");
   return body;
 }
+function decodeBasicHtmlEntities(text: string): string {
+  return text.replace(
+    /&(?:lt|gt|amp|quot|apos|#39|#(\d{1,4})|#x([0-9a-f]{1,4}));/gi,
+    (full, dec?: string, hex?: string) => {
+      if (dec !== undefined || hex !== undefined) {
+        const cp = dec !== undefined ? parseInt(dec, 10) : parseInt(hex!, 16);
+        if (
+          cp === 9 ||
+          cp === 10 ||
+          cp === 13 ||
+          (cp >= 0x20 && cp <= 0x7e)
+        ) {
+          return String.fromCharCode(cp);
+        }
+        return full;
+      }
+      switch (full.toLowerCase()) {
+        case "&lt;":
+          return "<";
+        case "&gt;":
+          return ">";
+        case "&amp;":
+          return "&";
+        case "&quot;":
+          return '"';
+        case "&apos;":
+        case "&#39;":
+          return "'";
+        default:
+          return full;
+      }
+    },
+  );
+}
 function sanitizeSourceContent(
   raw: string,
   isHtml: boolean,
 ): { text: string; flagged: boolean; signals: string[] } {
-  const body = isHtml ? stripHtmlTagsAndBlocks(raw) : raw;
+  const body = isHtml
+    ? decodeBasicHtmlEntities(stripHtmlTagsAndBlocks(raw))
+    : raw;
   const text = plainText(body);
   const injection = detectPromptInjection(text);
   const sanitized = stripInvisibleChars(text);
@@ -148,6 +184,12 @@ export function stripHtmlTagsAndBlocks(html: string): string {
       break;
     }
     if (lt > i) out.push(html.slice(i, lt));
+    if (html.startsWith("<!--", lt)) {
+      const commentEnd = html.indexOf("-->", lt + 4);
+      out.push(" ");
+      i = commentEnd < 0 ? html.length : commentEnd + 3;
+      continue;
+    }
     const tagBlock =
       lower.startsWith("<script", lt) && /[\s>/]/.test(lower[lt + 7] ?? "")
         ? "</script>"

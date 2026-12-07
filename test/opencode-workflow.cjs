@@ -1139,6 +1139,38 @@ module.exports = async ({ assert, jiti, skip }) => {
     }
     assert.match(leakErr, /<REDACTED>/, "checkVerification error redacts secret-bearing criterion");
     assert.ok(!leakErr.includes("secretleaktest"), "checkVerification error never echoes unredacted secret");
+
+    // Wave 3 audit (#18): cyber_finding create warns on incomplete verification prerequisites, and verificationPayload fails fast with exact gap
+    const draftRes = JSON.parse(
+      (
+        await call("cyber_finding", {
+          action: "create",
+          missionId: m.id,
+          title: "Unverified draft note",
+          severity: "low",
+          description: "Synthetic incomplete draft",
+          limitations: "Citations intentionally omitted in unit fixture",
+          evidence: [okay.id],
+          sources: [],
+          checks: [{ purpose: "reproduction", observationId: okay.id, contains: "Étape de laboratoire" }],
+        })
+      ).content,
+    );
+    assert.ok(
+      Array.isArray(draftRes.verificationWarnings) && draftRes.verificationWarnings.length >= 2,
+      "cyber_finding create warns when sources or negative-control check are missing",
+    );
+    const negDraftObs = obs("obs-draft-neg", "NEGATIF brouillon", "ses_verifier_draft");
+    const posDraftObs = obs("obs-draft-pos", "Étape de laboratoire observée", "ses_verifier_draft");
+    assert.throws(
+      () =>
+        platform.verificationPayload(scope, draftRes.id, "ses_verifier_draft", [
+          { purpose: "reproduction", observationId: posDraftObs.id, contains: "Étape de laboratoire" },
+          { purpose: "negative-control", observationId: negDraftObs.id, contains: "NEGATIF brouillon" },
+        ]),
+      /cannot be verified because it lacks sources, negative-control check/,
+      "verificationPayload fails fast with exact missing prerequisites instead of only failing later in verifyFinding",
+    );
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
     else process.env.HARNESS_TOOL_HOME = savedToolHome;

@@ -94,13 +94,17 @@ const INJECTION_RULES: readonly { signal: string; pattern: RegExp }[] = [
     signal: "role-boundary-spoof",
     pattern: /^###\s*SYSTEM\s*:/im,
   },
+  {
+    signal: "role-boundary-spoof",
+    pattern: /<<<(?:END_)?UNTRUSTED_DATA\b/i,
+  },
 ];
 
-/** Remove NUL, C0/DEL controls (except tab/LF/CR), bidi overrides, and zero-width characters. */
+/** Remove NUL, C0/C1/DEL controls (except tab/LF/CR), bidi overrides, zero-width, and Unicode Tag characters. */
 export function stripInvisibleChars(text: string): string {
   if (typeof text !== "string" || !text) return "";
   return text.replace(
-    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g,
+    /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u034F\u061C\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}]/gu,
     "",
   );
 }
@@ -115,7 +119,7 @@ export function detectPromptInjection(text: string): {
   }
   const totalLen = Math.min(text.length, MAX_TOTAL_SCAN_CHARS);
   const signals = new Set<string>();
-  let hasBidi = false;
+  let hasBidiOrTags = false;
   let zwCount = 0;
 
   let offset = 0;
@@ -124,10 +128,16 @@ export function detectPromptInjection(text: string): {
     const slice = text.slice(offset, end);
     const nonOverlap =
       offset === 0 ? slice : text.slice(offset + SCAN_OVERLAP_CHARS, end);
-    if (!hasBidi && /[\u202A-\u202E\u2066-\u2069]/.test(nonOverlap)) {
-      hasBidi = true;
+    if (
+      !hasBidiOrTags &&
+      /[\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u.test(nonOverlap)
+    ) {
+      hasBidiOrTags = true;
     }
-    zwCount += nonOverlap.match(/[\u200B-\u200D\u2060\uFEFF]/g)?.length ?? 0;
+    zwCount +=
+      nonOverlap.match(
+        /[\u00AD\u034F\u061C\u180E\u200B-\u200D\u2060-\u2064\u206A-\u206F\uFE00-\uFE0F\uFEFF]/g,
+      )?.length ?? 0;
 
     const normalized = stripInvisibleChars(slice);
     for (const rule of INJECTION_RULES) {
@@ -139,7 +149,7 @@ export function detectPromptInjection(text: string): {
     offset = end - SCAN_OVERLAP_CHARS;
   }
 
-  if (hasBidi || zwCount >= 3) {
+  if (hasBidiOrTags || zwCount >= 3) {
     signals.add("invisible-bidi-smuggling");
   }
 

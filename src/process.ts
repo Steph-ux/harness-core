@@ -39,6 +39,9 @@ export interface ProcessOutcome {
   status: ProcessStatus;
   exitCode?: number | null;
   signal?: string | null;
+  supervisorPid?: number;
+  childPid?: number | null;
+  childIdentity?: string;
   traceHash?: string;
   traceBytes?: number;
   finishedAt?: string;
@@ -389,8 +392,13 @@ export class ProcessRegistry {
     const row = this.get(scope, id),
       status = processStatus(row);
     if (!["running", "unknown"].includes(status)) return row;
-    if (row.runKey) atomicWrite(`${row.logPath}.result.json.stop`, row.runKey);
-    else if (row.identity && row.identity === processIdentity(row.pid))
+    if (row.runKey) {
+      if (status !== "running")
+        throw new Error(
+          "Supervisor is no longer running; process state is unknown",
+        );
+      atomicWrite(`${row.logPath}.result.json.stop`, row.runKey);
+    } else if (row.identity && row.identity === processIdentity(row.pid))
       stopProcess(row.pid);
     else
       throw new Error(

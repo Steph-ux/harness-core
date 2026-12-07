@@ -405,34 +405,46 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
           "unknown",
           "processStatus refuses PID reuse when stored identity mismatches /proc identity",
         );
-        // Wave 1 audit (#8): ProcessRegistry uses withFileLock (stale PID lock recovery + symlink lock refusal).
-    const lockPath = path.join(state, "processes.json.lock");
-    fs.writeFileSync(
-      lockPath,
-      JSON.stringify({ pid: 999999, createdAt: Date.now() }),
-      { mode: 0o600 },
-    );
-    const staleRecovered = registry.prune("project-stale-test");
-    assert.deepEqual(staleRecovered.archived, [], "stale dead-PID lock is recovered cleanly via withFileLock");
-    assert.equal(fs.existsSync(lockPath), false, "recovered lock file is removed after completion");
-    const dummyTarget = path.join(workspace, "lock-symlink-target.txt");
-    fs.writeFileSync(dummyTarget, "x");
-    fs.symlinkSync(dummyTarget, lockPath);
-    try {
-      assert.throws(
-        () => registry.prune("project-symlink-test"),
-        /Linked or special harness paths are not allowed/,
-        "symlinked process registry lock is refused",
-      );
-    } finally {
-      fs.rmSync(lockPath, { force: true });
-    }
-
-  } finally {
+      } finally {
         try {
           dummy.kill("SIGKILL");
         } catch {}
       }
+
+      // Wave 3 audit (#19): supervisor records childPid in .result.json, and stop refuses unknown dead supervisor instead of writing orphaned .stop
+      const { processOutcome } = jiti(path.join(CORE, "src/process.ts"));
+      const supLive = registry.prepare("childpid-scope", "ses_childpid", "sleep 5", workspace, 15000);
+      const supStarted = spawnTraced("sleep 5", {
+        cwd: supLive.cwd,
+        logPath: supLive.logPath,
+        deadlineMs: supLive.deadlineMs,
+        argv: [process.execPath, "-e", "setTimeout(() => {}, 5000)"],
+      });
+      const supRec = registry.add({ ...supLive, ...supStarted });
+      await until(() => {
+        const out = processOutcome(supRec);
+        return typeof out?.childPid === "number" && out.childPid > 0;
+      });
+      registry.stop("childpid-scope", supRec.id);
+      await until(() => processStatus(registry.get("childpid-scope", supRec.id)) !== "running");
+
+      const deadSup = registry.prepare("stop-dead-scope", "ses_deadstop", "sleep 1", workspace, 5000);
+      const deadSupRec = registry.add({
+        ...deadSup,
+        pid: 2147483647,
+        detached: true,
+        runKey: "rk-dead-sup-stop",
+      });
+      assert.throws(
+        () => registry.stop("stop-dead-scope", deadSupRec.id),
+        /Supervisor is no longer running/,
+        "stop refuses to write orphaned .stop file when supervisor is dead/unknown",
+      );
+      assert.equal(
+        fs.existsSync(`${deadSupRec.logPath}.result.json.stop`),
+        false,
+        "no orphaned .stop file created on unknown dead supervisor",
+      );
     }
 
     // Wave 1 audit (#8): ProcessRegistry uses withFileLock (stale PID lock recovery + symlink lock refusal).

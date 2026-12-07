@@ -320,7 +320,7 @@ export default {
     const { OSV_ECOSYSTEMS, summarizeOsv } = await import(
       path.join(coreRoot(), "src", "osv.ts")
     );
-    const { enrichCveResults, multiSourceLookup } = await import(
+    const { enrichCveResults, multiSourceLookup, queryCisaKev } = await import(
       path.join(coreRoot(), "src", "cve-sources.ts")
     );
     const {
@@ -2038,17 +2038,26 @@ export default {
           const enrichOsv = async (
             vulns: ReturnType<typeof summarizeOsv>,
             sig?: AbortSignal,
-          ) => {
-            if (!vulns.length) return vulns;
+            prefetchedKev?: Awaited<ReturnType<typeof queryCisaKev>>,
+          ): Promise<{ vulnerabilities: any[]; errors: string[] }> => {
+            if (!vulns.length) return { vulnerabilities: vulns, errors: [] };
             try {
-              const { results: enriched } = await enrichCveResults(
+              const { results: enriched, errors } = await enrichCveResults(
                 vulns.map((v) => ({ ...v, source: "osv" as const })),
-                { signal: sig },
+                { signal: sig, prefetchedKev },
               );
-              return enriched.map(({ source: _source, ...rest }) => rest);
+              return {
+                vulnerabilities: enriched.map(
+                  ({ source: _source, ...rest }) => rest,
+                ),
+                errors,
+              };
             } catch (err) {
               if (sig?.aborted) throw err;
-              return vulns;
+              return {
+                vulnerabilities: vulns,
+                errors: [err instanceof Error ? err.message : String(err)],
+              };
             }
           };
           if (input.action === "batch") {
@@ -2079,6 +2088,10 @@ export default {
               return redactText(noStack).slice(0, 200) || "lookup-failed";
             };
             const results = [];
+            let batchKev:
+              | Awaited<ReturnType<typeof queryCisaKev>>
+              | undefined;
+            const batchEnrichErrors: string[] = [];
             for (const item of items) {
               context?.signal?.throwIfAborted();
               if (!item || typeof item !== "object") {
@@ -2135,14 +2148,23 @@ export default {
                   }
                   throw err;
                 }
+                const parsedVulns = summarizeOsv(JSON.parse(text));
+                if (parsedVulns.length && !batchKev) {
+                  batchKev = await queryCisaKev({ signal: context?.signal });
+                }
+                const enriched = await enrichOsv(
+                  parsedVulns,
+                  reqSignal,
+                  batchKev,
+                );
+                for (const e of enriched.errors) {
+                  if (!batchEnrichErrors.includes(e)) batchEnrichErrors.push(e);
+                }
                 results.push({
                   ecosystem: eco,
                   package: pkg,
                   version: ver ?? null,
-                  vulnerabilities: await enrichOsv(
-                    summarizeOsv(JSON.parse(text)),
-                    reqSignal,
-                  ),
+                  vulnerabilities: enriched.vulnerabilities,
                 });
               } catch (err) {
                 if (context?.signal?.aborted) throw err;
@@ -2154,7 +2176,14 @@ export default {
                 });
               }
             }
-            return { content: JSON.stringify({ batch: results }) };
+            return {
+              content: JSON.stringify({
+                batch: results,
+                ...(batchEnrichErrors.length
+                  ? { enrichmentErrors: batchEnrichErrors }
+                  : {}),
+              }),
+            };
           }
           if (input.action !== "lookup") throw new Error("Unknown CVE action");
           const ecosystem = String(input.ecosystem ?? "");
@@ -2190,15 +2219,19 @@ export default {
               throw new Error("OSV response is too large");
             throw err;
           }
+          const enrichedLookup = await enrichOsv(
+            summarizeOsv(JSON.parse(text)),
+            lookupSignal,
+          );
           return {
             content: JSON.stringify({
               ecosystem,
               package: name,
               version: version ?? null,
-              vulnerabilities: await enrichOsv(
-                summarizeOsv(JSON.parse(text)),
-                lookupSignal,
-              ),
+              vulnerabilities: enrichedLookup.vulnerabilities,
+              ...(enrichedLookup.errors.length
+                ? { enrichmentErrors: enrichedLookup.errors }
+                : {}),
             }),
           };
         },
@@ -2810,18 +2843,34 @@ export default {
                 if (gaps.length) throw new Error(gaps.join(" "));
               }
             }
+            const created = platform.createFinding(scope, {
+              missionId: input.missionId,
+              title: input.title,
+              severity: input.severity,
+              description: input.description,
+              limitations: input.limitations,
+              evidence: input.evidence ?? [],
+              sources: input.sources ?? [],
+              checks: input.checks ?? [],
+            });
+            const verificationWarnings: string[] = [];
+            if (!created.sources.length)
+              verificationWarnings.push(
+                "No source chunk cited: verify requires at least one cyber_source chunk.",
+              );
+            if (!created.checks.some((c: any) => c.purpose === "reproduction"))
+              verificationWarnings.push(
+                "No reproduction check declared: verify requires a reproduction check.",
+              );
+            if (!created.checks.some((c: any) => c.purpose === "negative-control"))
+              verificationWarnings.push(
+                "No negative-control check declared: verify requires a negative-control check.",
+              );
             return {
               content: JSON.stringify(
-                platform.createFinding(scope, {
-                  missionId: input.missionId,
-                  title: input.title,
-                  severity: input.severity,
-                  description: input.description,
-                  limitations: input.limitations,
-                  evidence: input.evidence ?? [],
-                  sources: input.sources ?? [],
-                  checks: input.checks ?? [],
-                }),
+                verificationWarnings.length
+                  ? { ...created, verificationWarnings }
+                  : created,
               ),
             };
           }

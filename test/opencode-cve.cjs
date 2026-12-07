@@ -729,6 +729,110 @@ module.exports = async ({ assert, jiti }) => {
       );
       const badKev = await queryCisaKev({ cachePath: path.join(enrichDir, "bad-kev.json") });
       assert.equal(badKev.error, "invalid-kev-payload");
+
+      // Wave 3 audit (#20): empty KEV feed and future-dated cache are rejected
+      intelFetch.mock.mockImplementation(async () =>
+        new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 }),
+      );
+      const emptyKev = await queryCisaKev({ cachePath: path.join(enrichDir, "empty-kev.json") });
+      assert.equal(emptyKev.error, "invalid-kev-payload", "empty KEV vulnerabilities list is rejected");
+
+      const futureCache = path.join(enrichDir, "future-kev.json");
+      fs.writeFileSync(
+        futureCache,
+        JSON.stringify({
+          fetchedAt: Date.now() + 86_400_000,
+          vulnerabilities: [{ cveID: "CVE-2024-8888", knownRansomwareCampaignUse: "Known" }],
+        }),
+      );
+      let futureRefetched = false;
+      intelFetch.mock.mockImplementation(async () => {
+        futureRefetched = true;
+        return new Response(
+          JSON.stringify({
+            vulnerabilities: [{ cveID: "CVE-2024-1111", knownRansomwareCampaignUse: "Known" }],
+          }),
+          { status: 200 },
+        );
+      });
+      const futRes = await queryCisaKev({ cachePath: futureCache });
+      assert.equal(futureRefetched, true, "future-dated KEV cache is rejected and refetched");
+      assert.equal(futRes.cached, false);
+
+      // Wave 3 audit (#14 & #20): queryFirstEpss chunks >50 CVEs into batches of 50 and validates [0,1] bounds
+      const epssBatches = [];
+      intelFetch.mock.mockImplementation(async (url) => {
+        const u = String(url);
+        if (u.includes("api.first.org/data/v1/epss")) {
+          const parsed = new URL(u);
+          const list = (parsed.searchParams.get("cve") ?? "").split(",").filter(Boolean);
+          epssBatches.push(list.length);
+          return new Response(
+            JSON.stringify({
+              data: [
+                ...list.map((cve) => ({ cve, epss: "0.25", percentile: "0.8" })),
+                { cve: "CVE-2024-9901", epss: "1.5", percentile: "0.9" },
+                { cve: "CVE-2024-9902", epss: "", percentile: "0.5" },
+                { cve: "CVE-2024-9903", epss: null, percentile: "0.5" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("not found", { status: 404 });
+      });
+      const cve65 = Array.from({ length: 65 }, (_, idx) => `CVE-2024-${1000 + idx}`);
+      const epssBatchRes = await queryFirstEpss(cve65);
+      assert.deepEqual(epssBatches, [50, 15], "queryFirstEpss chunks 65 CVEs into batches of 50 and 15");
+      assert.equal(epssBatchRes.scores.get("CVE-2024-1064")?.epss, 0.25, "65th CVE score is populated");
+      assert.equal(epssBatchRes.scores.get("CVE-2024-9901"), undefined, "out-of-range epss > 1 rejected");
+      assert.equal(epssBatchRes.scores.get("CVE-2024-9902"), undefined, "blank epss rejected");
+      assert.equal(epssBatchRes.scores.get("CVE-2024-9903"), undefined, "null epss rejected");
+
+      // Wave 3 audit (#15): CVSS v2 AV:L, remote Linux kernel exception, distro tags & tech version, alias local_only propagation, case-insensitive searchsploit CVE
+      assert.equal(classifyCveScope("(AV:L/AC:L/Au:N/C:C/I:C/A:C)"), "local_only", "CVSS v2 AV:L classifies as local_only");
+      assert.notEqual(
+        classifyCveScope(null, "In the Linux kernel, the following vulnerability has been resolved: remote unauthenticated RCE over a network"),
+        "local_only",
+        "remote network kernel CVE is not misclassified as local_only",
+      );
+      assert.ok(detectDistroBackport("OpenSSH 8.2"), "embedded daemon version in tech string triggers backport warning");
+      assert.ok(detectDistroBackport("curl", "7.88.1-10+deb12u5"), "deb12u5 tag triggers backport warning");
+      assert.ok(detectDistroBackport("httpd", "2.4.37-65.el8_10"), "el8_10 tag triggers backport warning");
+
+      const aliasProp = await enrichCveResults(
+        [
+          { id: "CVE-2024-7777", source: "nvd", summary: "Local escalation", severity: "CVSS:3.1 7.8 HIGH", vector: "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", aliases: [], fixed: [] },
+          { id: "EDB-7777", source: "searchsploit", summary: "Exploit for local bug", severity: null, aliases: ["CVE-2024-7777"], fixed: [], hasPublicExploit: true },
+        ],
+        { skipNetwork: true },
+      );
+      assert.equal(
+        aliasProp.results.find((r) => r.id === "EDB-7777")?.attackScope,
+        "local_only",
+        "searchsploit row inherits local_only attackScope from matching NVD CVE alias",
+      );
+
+      // Wave 3 audit (#16): CPE skips searchsploit & queryNvd honors aborted signal
+      execution.mock.mockImplementation(() =>
+        JSON.stringify({ RESULTS_EXPLOIT: [{ Title: "lowercase code", "EDB-ID": "99", Codes: "cve-2024-0099" }] }),
+      );
+      assert.deepEqual(querySearchsploit("nginx").results[0]?.aliases, ["CVE-2024-0099"], "querySearchsploit uppercases CVE aliases");
+      const aborted = new AbortController();
+      aborted.abort(new Error("cancelled"));
+      const abortedNvd = await queryNvd("nginx", undefined, { signal: aborted.signal });
+      assert.match(String(abortedNvd.error), /cancelled|aborted/i, "queryNvd honors aborted options.signal");
+      let ssCalledForCpe = false;
+      execution.mock.mockImplementation(() => {
+        ssCalledForCpe = true;
+        return JSON.stringify({ RESULTS_EXPLOIT: [] });
+      });
+      intelFetch.mock.mockImplementation(async () =>
+        new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 }),
+      );
+      const cpeRes = await multiSourceLookup("cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*");
+      assert.equal(ssCalledForCpe, false, "CPE query skips searchsploit");
+      assert.ok(!cpeRes.sources.includes("searchsploit"));
     } finally {
       intelFetch.mock.restore();
       fs.rmSync(enrichDir, { recursive: true, force: true });

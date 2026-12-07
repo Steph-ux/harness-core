@@ -857,6 +857,40 @@ module.exports = async ({ assert, jiti }) => {
     "a closed engagement owes no investigation blocker",
   );
 
+  // Wave 3 audit (#21): CLOSED mission skips tasks, cleanups, and reports while still flagging owned processes/approvals.
+  const closedFullGate = closingGate({
+    scope: "project-test",
+    sessionID: "ses_test",
+    tasks: [{ id: "t-open", title: "Open step", status: "pending" }],
+    open: 1,
+    blocked: 0,
+    observations: [],
+    findings: [{ id: "f1", title: "f", severity: "low", status: "unverified" }],
+    mission: { id: "m-closed", title: "Closed", boundaries: "b", state: "CLOSED", stages: [{ id: "recon", state: "PENDING" }] },
+    investigation: { untested: 2, staleHypotheses: 0, coveragePct: 0 },
+    workflow: {
+      reports: [{ id: "rep-1", version: 1, reviewed: false }],
+      restitutions: [],
+      cleanup: [{ id: "c-1", status: "running" }],
+      capitalizations: [],
+    },
+  });
+  assert.equal(closedFullGate, "", "CLOSED mission suppresses task, cleanup, report, finding, and coverage blockers");
+
+  const closedLiveProcGate = closingGate({
+    scope: "project-test",
+    sessionID: "ses_test",
+    tasks: [],
+    open: 0,
+    blocked: 0,
+    observations: [],
+    mission: { id: "m-closed", title: "Closed", boundaries: "b", state: "CLOSED", stages: [] },
+    processes: [{ id: "p-live", command: "sleep 10", status: "running" }],
+    approvals: [{ id: "a-1", action: "deploy", justification: "test" }],
+  });
+  assert.match(closedLiveProcGate, /command\(s\) still owned/, "negative control: CLOSED mission still blocks on running host process");
+  assert.match(closedLiveProcGate, /action\(s\) wait for the operator/, "negative control: CLOSED mission still blocks on pending approval");
+
   // --- investigationBlock --------------------------------------------------
 
   assert.equal(investigationBlock([]), "", "no directive means no block");

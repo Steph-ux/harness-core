@@ -19,6 +19,18 @@ let stopped = false,
   child,
   hardKill;
 const posixGroup = process.platform === "linux";
+const linuxIdentity = (pid) => {
+  if (!posixGroup || !pid || pid <= 0) return undefined;
+  try {
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    if (fields[0] === "Z" || fields[0] === "X" || !fields[19]) return undefined;
+    const boot = fs.readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    return `${boot}:${fields[19]}`;
+  } catch {
+    return undefined;
+  }
+};
 const killTree = (signal) => {
   if (!child?.pid) return;
   if (posixGroup) {
@@ -54,10 +66,13 @@ try {
     stdio: ["ignore", fd, fd],
     windowsHide: true,
   });
+  const childIdentity = linuxIdentity(child.pid);
   write({
     status: "running",
     startedAt: new Date().toISOString(),
     supervisorPid: process.pid,
+    childPid: child.pid ?? null,
+    ...(childIdentity ? { childIdentity } : {}),
   });
   const deadline = setTimeout(() => stop(true), job.deadlineMs),
     control = setInterval(() => {

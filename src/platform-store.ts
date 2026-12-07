@@ -1434,6 +1434,16 @@ export class PlatformStore {
     checks: FindingProposal["checks"],
     sessionId: string,
   ) {
+    const missingPrereqs: string[] = [];
+    if (!finding.sources.length) missingPrereqs.push("sources");
+    if (!finding.checks.some((c) => c.purpose === "reproduction"))
+      missingPrereqs.push("reproduction check");
+    if (!finding.checks.some((c) => c.purpose === "negative-control"))
+      missingPrereqs.push("negative-control check");
+    if (missingPrereqs.length)
+      throw new Error(
+        `Finding ${finding.id} cannot be verified because it lacks ${missingPrereqs.join(", ")}; record a complete finding or mark this draft disproven`,
+      );
     if (
       !Array.isArray(checks) ||
       checks.length < 2 ||

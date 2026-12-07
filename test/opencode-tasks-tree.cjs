@@ -427,6 +427,58 @@ module.exports = async ({ assert, jiti }) => {
       assert.ok(floodSnap.nodes.some((n) => n.id === "live-active"), "in-progress branch beats blocked tasks in snapshot");
       assert.ok(floodSnap.nodes.some((n) => n.id === "live-pending"), "pending branch beats blocked tasks in snapshot");
 
+      // Wave 3 audit (#13): prefix stripping >160 chars, ancestor preservation on truncation, blocked > completed priority
+      const longParent = "host:" + "a".repeat(175) + ".example.test";
+      const deepTree = [
+        {
+          id: "root-long",
+          title: longParent,
+          status: "completed",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [
+            {
+              id: "child-long",
+              title: `${longParent} — tls audit`,
+              status: "in-progress",
+              dependsOn: [],
+              createdAt: "2026-01-01T00:00:00.000Z",
+              updatedAt: "2026-01-01T00:00:00.000Z",
+              children: [],
+            },
+          ],
+        },
+        ...Array.from({ length: 4 }, (_, i) => ({
+          id: `comp-pad-${i}`,
+          title: `Completed ${i}`,
+          status: "completed",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        })),
+        {
+          id: "blk-tail",
+          title: "Blocked tail item",
+          status: "blocked",
+          reason: "rate limited",
+          dependsOn: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          children: [],
+        },
+      ];
+      const deepTasks = [
+        deepTree[0],
+        deepTree[0].children[0],
+        ...deepTree.slice(1),
+      ];
+      const deepSnap = buildTaskTreeSnapshot({ tasks: deepTasks, tree: deepTree, maxNodes: 3 });
+      assert.equal(deepSnap.nodes.find((n) => n.id === "child-long")?.title, "tls audit", "strips parent prefix longer than 160 chars");
+      assert.ok(deepSnap.nodes.some((n) => n.id === "root-long"), "truncation preserves ancestor parent of kept active child");
+      assert.ok(deepSnap.nodes.some((n) => n.id === "blk-tail"), "blocked node beats completed filler when truncating");
+
       // Concurrent lock retry succeeds when a live lock clears briefly, and still fails when permanently held
       const { Worker } = require("node:worker_threads");
       const lockFile = path.join(state, `tasks-${scope}.json.lock`);

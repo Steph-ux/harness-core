@@ -137,24 +137,41 @@ export function buildTaskTreeSnapshot(params: {
 }): TaskTreeSnapshot {
   const maxNodes = Math.max(1, params.maxNodes ?? 24);
   const flat: TaskTreeSnapshotNode[] = [];
+  const parentIndices: number[] = [];
   const visited = new Set<string>();
   const MAX_TREE_DEPTH = 12;
-  const walk = (nodes: readonly TaskNode[], depth: number, parentTitle = "") => {
+  const stripParentPrefix = (raw: string, prefix: string): string => {
+    if (!prefix) return raw;
+    if (raw.startsWith(`${prefix} — `) || raw.startsWith(`${prefix} - `)) {
+      return raw.slice(prefix.length + 3).trim() || raw;
+    }
+    return raw;
+  };
+  const walk = (
+    nodes: readonly TaskNode[],
+    depth: number,
+    parentIdx = -1,
+    parentRawTitle = "",
+    parentDisplayTitle = "",
+  ) => {
     if (depth > MAX_TREE_DEPTH) return;
     for (const node of nodes) {
       if (!node || typeof node.id !== "string" || visited.has(node.id)) continue;
       visited.add(node.id);
-      const rawTitle = sanitizeTerminalText(node.title, 160);
+      const rawTitle = sanitizeTerminalText(node.title, 400);
       let displayTitle = rawTitle;
-      if (depth > 0 && parentTitle) {
+      if (depth > 0) {
+        displayTitle = stripParentPrefix(displayTitle, parentRawTitle);
         if (
-          rawTitle.startsWith(`${parentTitle} — `) ||
-          rawTitle.startsWith(`${parentTitle} - `)
+          displayTitle === rawTitle &&
+          parentDisplayTitle &&
+          parentDisplayTitle !== parentRawTitle
         ) {
-          displayTitle =
-            rawTitle.slice(parentTitle.length + 3).trim() || rawTitle;
+          displayTitle = stripParentPrefix(displayTitle, parentDisplayTitle);
         }
       }
+      displayTitle = displayTitle.slice(0, 160);
+      const idx = flat.length;
       flat.push({
         id: sanitizeTerminalText(node.id, 128),
         title: displayTitle,
@@ -163,7 +180,10 @@ export function buildTaskTreeSnapshot(params: {
         evidenceCount: Array.isArray(node.evidence) ? node.evidence.length : 0,
         reason: node.reason ? sanitizeTerminalText(node.reason, 120) : null,
       });
-      if (node.children?.length) walk(node.children, depth + 1, rawTitle);
+      parentIndices.push(parentIdx);
+      if (node.children?.length) {
+        walk(node.children, depth + 1, idx, rawTitle, displayTitle);
+      }
     }
   };
   walk(params.tree, 0);
@@ -196,16 +216,22 @@ export function buildTaskTreeSnapshot(params: {
     const addBucket = (indices: number[]) => {
       for (const idx of indices) {
         if (keptSet.size >= maxNodes) break;
-        keptSet.add(idx);
+        const missing: number[] = [];
+        for (let cur = idx; cur >= 0; cur = parentIndices[cur]) {
+          if (!keptSet.has(cur)) missing.push(cur);
+        }
+        if (keptSet.size + missing.length <= maxNodes) {
+          for (const m of missing) keptSet.add(m);
+        }
       }
     };
     addBucket(inProgressIndices);
     addBucket(pendingIndices);
+    addBucket(blockedIndices);
     const remainingForDone = maxNodes - keptSet.size;
     if (remainingForDone > 0) {
       addBucket(completedIndices.slice(-remainingForDone));
     }
-    addBucket(blockedIndices);
     kept = flat.filter((_, idx) => keptSet.has(idx));
   }
   return {

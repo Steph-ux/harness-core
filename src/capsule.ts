@@ -620,9 +620,11 @@ export const GATE_MARKER = "Closing gate.";
 export function closingGate(value: Capsule): string {
   const blockers: string[] = [];
   const mission = value.mission;
+  const isClosed = mission?.state === "CLOSED";
   // A closed engagement is over by decision, with its reason in the capsule:
-  // its unrun stages are a fact about the past, not work still to do.
-  if (mission && mission.state !== "CLOSED") {
+  // its unrun stages, open tasks, unverified findings, cleanups, reports, and
+  // investigation coverage are facts about the past, not work still to do.
+  if (mission && !isClosed) {
     const pending = mission.stages
       .filter((stage) => stage.state !== "COMPLETED")
       .map((stage) => `${stage.id} (${stage.state})`);
@@ -631,20 +633,20 @@ export function closingGate(value: Capsule): string {
         `engagement ${mission.id} is ${mission.state}: ${pending.join(", ")} not closed`,
       );
   }
-  const running = value.tasks.filter(
-    (task) => task.status === "pending" || task.status === "in-progress",
-  ).length;
-  if (running) blockers.push(`${running} step(s) still open`);
-  const blockedCount = Math.max(
-    value.blocked ?? 0,
-    value.tasks.filter((task) => task.status === "blocked").length,
-  );
-  if (blockedCount) blockers.push(`${blockedCount} step(s) blocked`);
-  const unproven = value.tasks.filter(
-    (task) => task.status === "completed" && !task.evidence?.length,
-  ).length;
-  if (unproven) blockers.push(`${unproven} completed step(s) lack evidence`);
-  if (!mission || mission.state !== "CLOSED") {
+  if (!isClosed) {
+    const running = value.tasks.filter(
+      (task) => task.status === "pending" || task.status === "in-progress",
+    ).length;
+    if (running) blockers.push(`${running} step(s) still open`);
+    const blockedCount = Math.max(
+      value.blocked ?? 0,
+      value.tasks.filter((task) => task.status === "blocked").length,
+    );
+    if (blockedCount) blockers.push(`${blockedCount} step(s) blocked`);
+    const unproven = value.tasks.filter(
+      (task) => task.status === "completed" && !task.evidence?.length,
+    ).length;
+    if (unproven) blockers.push(`${unproven} completed step(s) lack evidence`);
     const unverifiedFindings = (value.findings ?? []).filter(
       (f) => f.status === "unverified",
     ).length;
@@ -655,25 +657,27 @@ export function closingGate(value: Capsule): string {
     blockers.push(`${value.approvals.length} action(s) wait for the operator`);
   if (value.processes?.length)
     blockers.push(`${value.processes.length} command(s) still owned`);
-  const pendingCleanup =
-    value.workflow?.cleanup.filter(
-      (c) => c.status !== "completed" && c.status !== "superseded",
-    ) ?? [];
-  if (pendingCleanup.length)
-    blockers.push(
-      `${pendingCleanup.length} post-restitution cleanup action(s) not verified`,
-    );
-  // A report that is not reviewed, or an approved report that was never
-  // restituted, is the same kind of blocker as an open stage: the work is not
-  // done, even when the stage list says otherwise.
-  const report = value.workflow?.reports[0];
-  if (report && !report.reviewed)
-    blockers.push(`report ${report.id} waits for the visual review`);
-  if (
-    report?.reviewed &&
-    !value.workflow?.restitutions.some((r) => r.reportId === report.id)
-  )
-    blockers.push(`approved report ${report.id} is not restituted`);
+  if (!isClosed) {
+    const pendingCleanup =
+      value.workflow?.cleanup.filter(
+        (c) => c.status !== "completed" && c.status !== "superseded",
+      ) ?? [];
+    if (pendingCleanup.length)
+      blockers.push(
+        `${pendingCleanup.length} post-restitution cleanup action(s) not verified`,
+      );
+    // A report that is not reviewed, or an approved report that was never
+    // restituted, is the same kind of blocker as an open stage: the work is not
+    // done, even when the stage list says otherwise.
+    const report = value.workflow?.reports[0];
+    if (report && !report.reviewed)
+      blockers.push(`report ${report.id} waits for the visual review`);
+    if (
+      report?.reviewed &&
+      !value.workflow?.restitutions.some((r) => r.reportId === report.id)
+    )
+      blockers.push(`approved report ${report.id} is not restituted`);
+  }
   // A lesson that was never recorded is the same kind of gap as a missing
   // restitution: the next mission starts from zero. A closure is a decision
   // not to finish, so it does not owe one. An explicit "none" still counts:
