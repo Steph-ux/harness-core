@@ -59,6 +59,10 @@ const CATALOG: InstallEntry[] = [
   { name: "chisel", method: "go", package: "github.com/jpillora/chisel@latest", description: "HTTP/WebSocket TCP/UDP tunnel for pivoting" },
   { name: "crane", method: "go", package: "github.com/google/go-containerregistry/cmd/crane@latest", description: "OCI container registry and manifest inspection CLI" },
   { name: "kiterunner", method: "go", package: "github.com/assetnote/kiterunner/cmd/kr@latest", binaries: ["kr", "kiterunner"], description: "Contextual API endpoint and route discovery" },
+  { name: "assetfinder", method: "go", package: "github.com/tomnomnom/assetfinder@latest", description: "Passive domain and subdomain discovery" },
+  { name: "alterx", method: "go", package: "github.com/projectdiscovery/alterx/cmd/alterx@latest", description: "Fast customizable subdomain wordlist permutation generator" },
+  { name: "shuffledns", method: "go", package: "github.com/projectdiscovery/shuffledns/cmd/shuffledns@latest", description: "Massdns wrapper for active DNS brute-force and resolution" },
+  { name: "puredns", method: "go", package: "github.com/d3mondev/puredns/v2@latest", description: "Fast domain resolver and subdomain brute-forcer with wildcard filtering" },
 
   // --- Python (pipx) ---
   { name: "bbot", method: "pipx", package: "bbot", description: "Attack surface mapping" },
@@ -81,6 +85,8 @@ const CATALOG: InstallEntry[] = [
   { name: "bloodhound-python", method: "pipx", package: "bloodhound", binaries: ["bloodhound-python"], description: "Python BloodHound ingestor for Active Directory paths" },
   { name: "frida-tools", method: "pipx", package: "frida-tools", binaries: ["frida", "frida-ps", "frida-trace"], description: "Dynamic mobile and native instrumentation toolkit" },
   { name: "objection", method: "pipx", package: "objection", description: "Runtime mobile exploration powered by Frida" },
+  { name: "enum4linux-ng", method: "pipx", package: "enum4linux-ng", description: "SMB, RPC and NetBIOS enumeration for Windows/Samba hosts" },
+  { name: "mitmproxy", method: "pipx", package: "mitmproxy", binaries: ["mitmproxy", "mitmdump"], description: "Interactive HTTPS/WebSocket intercepting proxy" },
   {
     name: "impacket",
     method: "pipx",
@@ -132,6 +138,30 @@ const CATALOG: InstallEntry[] = [
   { name: "wafw00f", method: "apt", package: "wafw00f", description: "WAF detection" },
   { name: "testssl.sh", method: "apt", package: "testssl.sh", binaries: ["testssl", "testssl.sh"], description: "Comprehensive TLS/SSL protocol, cipher and PQC KEM audit" },
 
+  // --- Protocol clients, network & binary utilities (APT) ---
+  { name: "redis-cli", method: "apt", package: "redis-tools", binaries: ["redis-cli"], description: "Redis protocol CLI client for service inspection" },
+  { name: "psql", method: "apt", package: "postgresql-client", binaries: ["psql"], description: "PostgreSQL interactive CLI client" },
+  { name: "mysql", method: "apt", package: "default-mysql-client", binaries: ["mysql", "mariadb"], description: "MySQL/MariaDB CLI client" },
+  { name: "sqlite3", method: "apt", package: "sqlite3", description: "SQLite3 database inspection CLI" },
+  { name: "smbclient", method: "apt", package: "smbclient", binaries: ["smbclient", "rpcclient"], description: "SMB/CIFS and RPC client for share and pipe inspection" },
+  { name: "ldapsearch", method: "apt", package: "ldap-utils", binaries: ["ldapsearch", "ldapwhoami"], description: "LDAP directory search and bind CLI utilities" },
+  { name: "snmpwalk", method: "apt", package: "snmp", binaries: ["snmpwalk", "snmpget"], description: "SNMP OID enumeration client" },
+  { name: "onesixtyone", method: "apt", package: "onesixtyone", description: "Fast SNMP community string scanner" },
+  { name: "searchsploit", method: "apt", package: "exploitdb", binaries: ["searchsploit"], description: "Offline Exploit-DB vulnerability and advisory search" },
+  { name: "tshark", method: "apt", package: "tshark", description: "Terminal packet analyzer for PCAP inspection" },
+  { name: "tcpdump", method: "apt", package: "tcpdump", description: "Network packet capture and traffic filtering" },
+  { name: "ncat", method: "apt", package: "ncat", description: "Flexible TCP/UDP networking utility with TLS and proxy support" },
+  { name: "dig", method: "apt", package: "dnsutils", binaries: ["dig", "nslookup"], description: "DNS lookup and zone query utility" },
+  { name: "whois", method: "apt", package: "whois", description: "Domain and IP registration lookup" },
+  { name: "openssl", method: "apt", package: "openssl", description: "TLS/SSL handshake, cipher and X.509 certificate inspection" },
+  { name: "jq", method: "apt", package: "jq", description: "Command-line JSON processor for structured evidence parsing" },
+  { name: "7z", method: "apt", package: "p7zip-full", binaries: ["7z", "7za"], description: "Archive extraction utility for firmware and artifact analysis" },
+  { name: "podman", method: "apt", package: "podman", description: "Rootless OCI container runtime for isolated local labs" },
+  { name: "docker", method: "apt", package: "docker.io", binaries: ["docker"], description: "Container runtime CLI for isolated local labs and image inspection" },
+  { name: "gdb", method: "apt", package: "gdb", description: "GNU debugger for native binary analysis" },
+  { name: "radare2", method: "apt", package: "radare2", binaries: ["r2", "radare2"], description: "Reverse engineering framework and disassembler" },
+  { name: "checksec", method: "apt", package: "checksec", description: "Binary hardening and mitigation inspection" },
+
   // --- Cloud CLIs ---
   { name: "aws", method: "pipx", package: "awscli", description: "AWS command-line interface" },
   { name: "az", method: "pipx", package: "azure-cli", description: "Azure command-line interface" },
@@ -147,9 +177,24 @@ const CATALOG: InstallEntry[] = [
 ];
 
 const INDEX = new Map(CATALOG.map((e) => [e.name, e]));
+const BINARY_INDEX = new Map<string, InstallEntry>();
+for (const entry of CATALOG) {
+  for (const bin of entry.binaries ?? []) {
+    if (!INDEX.has(bin) && !BINARY_INDEX.has(bin)) {
+      BINARY_INDEX.set(bin, entry);
+    }
+  }
+  if (
+    entry.method === "apt" &&
+    !INDEX.has(entry.package) &&
+    !BINARY_INDEX.has(entry.package)
+  ) {
+    BINARY_INDEX.set(entry.package, entry);
+  }
+}
 
 export function lookupInstall(name: string): InstallEntry | undefined {
-  return INDEX.get(name);
+  return INDEX.get(name) ?? BINARY_INDEX.get(name);
 }
 
 export function listInstallable(): InstallEntry[] {
@@ -325,14 +370,110 @@ export interface EnsureResult {
   wasPresent: boolean;
   installed: boolean;
   method?: InstallMethod;
+  package?: string;
   error?: string;
 }
 
-export function ensure(name: string, timeout = 300_000): EnsureResult {
-  const entry = INDEX.get(name);
-  if (entry ? isInstalled(entry) : which(name))
-    return { name, wasPresent: true, installed: true };
-  if (!entry) return { name, wasPresent: false, installed: false, error: "Unknown tool — not in installable catalog" };
+export interface EnsureSpec {
+  name: string;
+  method?: InstallMethod;
+  package?: string;
+  allowAptFallback?: boolean;
+}
+
+const VALID_METHODS = new Set<InstallMethod>([
+  "apt",
+  "pipx",
+  "pip",
+  "go",
+  "npm",
+  "cargo",
+]);
+const VALID_TOOL_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,80}$/;
+const VALID_APT_PKG_RE = /^[a-z0-9][a-z0-9.+~:-]{0,120}$/;
+const VALID_GO_PKG_RE = /^[A-Za-z0-9._/-]+@[A-Za-z0-9._+-]+$/;
+const VALID_GENERIC_PKG_RE = /^[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,160}$/;
+
+export function validateDynamicSpec(
+  name: string,
+  method: InstallMethod,
+  pkg: string,
+): { ok: true; entry: InstallEntry } | { ok: false; error: string } {
+  const cleanName = String(name ?? "").trim();
+  const cleanPkg = String(pkg ?? "").trim();
+  if (!VALID_TOOL_NAME_RE.test(cleanName)) {
+    return { ok: false, error: "Invalid tool name" };
+  }
+  if (!VALID_METHODS.has(method)) {
+    return { ok: false, error: `Unsupported install method "${String(method)}"` };
+  }
+  const validPkg =
+    method === "apt"
+      ? VALID_APT_PKG_RE.test(cleanPkg)
+      : method === "go"
+        ? VALID_GO_PKG_RE.test(cleanPkg)
+        : VALID_GENERIC_PKG_RE.test(cleanPkg);
+  if (!validPkg || cleanPkg.startsWith("-") || cleanPkg.includes("..")) {
+    return {
+      ok: false,
+      error: `Invalid package specifier for method "${method}"`,
+    };
+  }
+  return {
+    ok: true,
+    entry: {
+      name: cleanName,
+      method,
+      package: cleanPkg,
+      description: `On-demand ${method} package`,
+    },
+  };
+}
+
+/**
+ * Whether non-interactive auto-install of missing tools is enabled via
+ * `HARNESS_AUTO_INSTALL=1` or `<stateRoot>/auto-install`.
+ */
+export function isAutoInstallEnabled(root = stateRoot()): boolean {
+  const envVal = process.env.HARNESS_AUTO_INSTALL?.trim().toLowerCase();
+  if (envVal === "1" || envVal === "true" || envVal === "allow") return true;
+  if (envVal === "0" || envVal === "false" || envVal === "deny") return false;
+  try {
+    const file = path.join(root, "auto-install");
+    if (!fs.existsSync(file)) return false;
+    assertPlainPath(file);
+    if (!fs.statSync(file).isFile()) return false;
+    const line =
+      fs
+        .readFileSync(file, "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .find((l) => l.length > 0 && !l.startsWith("#"))
+        ?.toLowerCase() ?? "";
+    return line === "1" || line === "true" || line === "allow";
+  } catch {
+    return false;
+  }
+}
+
+function aptUpdateCommand(): { cmd: string; args: string[] } {
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    return { cmd: "apt-get", args: ["update", "-qq"] };
+  }
+  return {
+    cmd: "sudo",
+    args: [
+      "-n",
+      "env",
+      "DEBIAN_FRONTEND=noninteractive",
+      "apt-get",
+      "update",
+      "-qq",
+    ],
+  };
+}
+
+function runInstallEntry(entry: InstallEntry, timeout = 300_000): EnsureResult {
   const { cmd, args } = installCommand(entry);
   const missingPrereq =
     entry.method === "apt" && cmd === "sudo"
@@ -341,8 +482,14 @@ export function ensure(name: string, timeout = 300_000): EnsureResult {
         ? cmd
         : null;
   if (missingPrereq)
-    return { name, wasPresent: false, installed: false, method: entry.method,
-      error: `Install method "${entry.method}" unavailable: ${missingPrereq} not found` };
+    return {
+      name: entry.name,
+      wasPresent: false,
+      installed: false,
+      method: entry.method,
+      package: entry.package,
+      error: `Install method "${entry.method}" unavailable: ${missingPrereq} not found`,
+    };
   const extraEnv: Record<string, string> = {};
   if (process.platform !== "win32") {
     const mergedPath = [
@@ -363,27 +510,161 @@ export function ensure(name: string, timeout = 300_000): EnsureResult {
       extraEnv.NPM_CONFIG_PREFIX = prefix;
     }
   }
-  const result = spawnSync(cmd, args, {
+  const runEnv = {
+    ...process.env,
+    ...extraEnv,
+    ...(entry.method === "apt" ? { DEBIAN_FRONTEND: "noninteractive" } : {}),
+    ...(entry.env ?? {}),
+  };
+  let result = spawnSync(cmd, args, {
     timeout,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      ...extraEnv,
-      ...(entry.method === "apt" ? { DEBIAN_FRONTEND: "noninteractive" } : {}),
-      ...(entry.env ?? {}),
-    },
+    env: runEnv,
   });
+  if (
+    entry.method === "apt" &&
+    !result.error &&
+    result.status !== 0 &&
+    /Unable to locate package|Failed to fetch|404\s+Not Found/i.test(
+      String(result.stderr ?? ""),
+    )
+  ) {
+    const upd = aptUpdateCommand();
+    spawnSync(upd.cmd, upd.args, {
+      timeout: Math.min(timeout, 120_000),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: runEnv,
+    });
+    result = spawnSync(cmd, args, {
+      timeout,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: runEnv,
+    });
+  }
   if (result.error || result.status !== 0) {
     const stderr = String(result.stderr ?? result.error?.message ?? "").slice(0, 500);
-    return { name, wasPresent: false, installed: false, method: entry.method,
-      error: `Install failed (exit ${result.status}): ${stderr}` };
+    return {
+      name: entry.name,
+      wasPresent: false,
+      installed: false,
+      method: entry.method,
+      package: entry.package,
+      error: `Install failed (exit ${result.status}): ${stderr}`,
+    };
   }
   const present = isInstalled(entry);
-  return { name, wasPresent: false, installed: present, method: entry.method,
-    ...(present ? {} : { error: "Install command succeeded but binary not found in PATH" }) };
+  return {
+    name: entry.name,
+    wasPresent: false,
+    installed: present,
+    method: entry.method,
+    package: entry.package,
+    ...(present ? {} : { error: "Install command succeeded but binary not found in PATH" }),
+  };
+}
+
+export function ensure(name: string, timeout = 300_000): EnsureResult {
+  const entry = lookupInstall(name);
+  if (entry ? isInstalled(entry) : which(name))
+    return { name, wasPresent: true, installed: true };
+  if (!entry)
+    return {
+      name,
+      wasPresent: false,
+      installed: false,
+      error: "Unknown tool — not in installable catalog",
+    };
+  return runInstallEntry(entry, timeout);
+}
+
+export function ensureSpec(spec: EnsureSpec, timeout = 300_000): EnsureResult {
+  const name = String(spec?.name ?? "").trim();
+  if (!name) {
+    return {
+      name: "",
+      wasPresent: false,
+      installed: false,
+      error: "Invalid tool name",
+    };
+  }
+  const hasExplicit = Boolean(spec.method || spec.package);
+  const catalogEntry = !hasExplicit ? lookupInstall(name) : undefined;
+  if (catalogEntry) {
+    if (isInstalled(catalogEntry)) {
+      return { name, wasPresent: true, installed: true };
+    }
+    return runInstallEntry(catalogEntry, timeout);
+  }
+  if (!hasExplicit && which(name)) {
+    return { name, wasPresent: true, installed: true };
+  }
+  if (spec.method) {
+    const pkg = (spec.package ?? name).trim();
+    const checked = validateDynamicSpec(name, spec.method, pkg);
+    if (checked.ok === false) {
+      return {
+        name,
+        wasPresent: false,
+        installed: false,
+        method: spec.method,
+        error: "error" in checked ? checked.error : "Invalid package specifier",
+      };
+    }
+    if (isInstalled(checked.entry)) {
+      return { name, wasPresent: true, installed: true };
+    }
+    return runInstallEntry(checked.entry, timeout);
+  }
+  if (
+    spec.allowAptFallback &&
+    process.platform !== "win32" &&
+    VALID_TOOL_NAME_RE.test(name) &&
+    which("apt-cache") &&
+    which("apt-get")
+  ) {
+    const lowerName = name.toLowerCase();
+    if (VALID_APT_PKG_RE.test(lowerName)) {
+      const probe = spawnSync("apt-cache", ["show", "--", lowerName], {
+        timeout: 15_000,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (
+        !probe.error &&
+        probe.status === 0 &&
+        /^Package:/m.test(String(probe.stdout ?? ""))
+      ) {
+        return runInstallEntry(
+          {
+            name,
+            method: "apt",
+            package: lowerName,
+            description: "On-demand APT package",
+          },
+          timeout,
+        );
+      }
+    }
+  }
+  return {
+    name,
+    wasPresent: false,
+    installed: false,
+    error:
+      "Unknown tool — not in installable catalog (specify method and package to install a custom package)",
+  };
 }
 
 export function ensureMany(names: string[], timeout = 300_000): EnsureResult[] {
   return names.map((n) => ensure(n, timeout));
+}
+
+export function ensureManySpecs(
+  specs: EnsureSpec[],
+  timeout = 300_000,
+): EnsureResult[] {
+  return specs.map((s) => ensureSpec(s, timeout));
 }

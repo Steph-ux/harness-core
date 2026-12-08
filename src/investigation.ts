@@ -559,6 +559,8 @@ export interface InvestigationState {
   resolvedHostCount?: number;
   /** Count of probed URL entities recorded. */
   probedHostCount?: number;
+  /** CLI binaries that recently failed with command-not-found / ENOENT and have not been installed yet. */
+  missingTools?: readonly string[];
 }
 
 export interface Directive {
@@ -678,6 +680,17 @@ export function directives(state: InvestigationState): Directive[] {
     result.push({
       priority: "recommended",
       text: `All hypotheses refuted (${refutedH.map((h) => h.id).join(", ")}). Do not revisit them. Formulate a new hypothesis from a different angle.`,
+    });
+  }
+
+  // Missing tool self-install reflex: when a command fails because a binary
+  // is not installed, instruct the model to install it immediately and retry
+  // rather than skipping the surface or waiting for manual intervention.
+  const missingTools = state.missingTools ?? [];
+  if (missingTools.length > 0) {
+    result.push({
+      priority: "mandatory",
+      text: `MISSING TOOL: Required binary not installed (${missingTools.slice(0, 6).join(", ")}). Do not skip the check or wait for manual installation: install it immediately via cyber_toolbox action="ensure" (names=${JSON.stringify(missingTools.slice(0, 4))}, or name + method="apt"|"pipx"|"go"|"npm" + package) or non-interactive sudo -n apt-get install -y, then re-run the check.`,
     });
   }
 
@@ -2677,6 +2690,18 @@ const SUBDOMAIN_SOURCE_SET = new Set([
 
 const CVE_RESULT_RE = /\bCVE-\d{4}-\d{4,}\b/gi;
 
+const MISSING_CMD_PATTERNS: readonly RegExp[] = [
+  /(?:^|[\n\r]|:\s*|\/\s*)([a-zA-Z0-9][a-zA-Z0-9._+-]{1,48}):\s*(?:command not found|not found)\b/g,
+  /\bspawn\s+([a-zA-Z0-9][a-zA-Z0-9._+-]{1,48})\s+ENOENT\b/g,
+  /\berror:\s*([a-zA-Z0-9][a-zA-Z0-9._+-]{1,48})\s+not found\b/gi,
+];
+
+const MISSING_CMD_IGNORE = new Set([
+  "sh", "bash", "zsh", "dash", "cmd", "true", "false", "test", "line",
+  "file", "dir", "path", "host", "page", "route", "url", "http", "404",
+  "error", "not", "tool", "binary", "command", "package", "module",
+]);
+
 interface ObservationLike {
   tool: string;
   hash: string;
@@ -2820,6 +2845,7 @@ export function assembleInvestigation(opts: {
   let hasPostCveFollowUp = false;
   const subdomainSources = new Set<string>();
   const paymentSamples = new Set<string>();
+  const missingToolsSet = new Set<string>();
   let hasPaymentMutationProbe = false;
   let hasParameterizedSurface = false;
   let hasXssValidation = false;
@@ -2887,6 +2913,47 @@ export function assembleInvestigation(opts: {
       ...allExecutedTools(o),
       ...extractExecuteSandboxTools(o),
     ];
+    if (o.tool === "cyber_toolbox" && o.success && inpObj?.action === "ensure") {
+      try {
+        const ensureOut = JSON.parse(outText);
+        if (Array.isArray(ensureOut)) {
+          for (const item of ensureOut) {
+            if (item?.installed && typeof item?.name === "string") {
+              missingToolsSet.delete(item.name.toLowerCase());
+            }
+          }
+        }
+      } catch {
+        /* Ignore non-JSON cyber_toolbox output. */
+      }
+    }
+    if (o.success && (o.tool === "cyber_process" || o.tool === "shell" || o.tool === "bash" || o.tool === "execute")) {
+      for (const t of obsTools) {
+        missingToolsSet.delete(t.toLowerCase());
+      }
+    }
+    if (
+      (o.tool === "cyber_process" || o.tool === "shell" || o.tool === "bash") &&
+      outText &&
+      !isNonTerminalProcessObs(o) &&
+      (!o.success || /command not found|ENOENT|exitCode":\s*127\b/i.test(outText))
+    ) {
+      const scanErr = outText.slice(0, 3000);
+      for (const re of MISSING_CMD_PATTERNS) {
+        re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(scanErr)) !== null) {
+          const candidate = m[1].trim().toLowerCase();
+          if (
+            candidate.length >= 2 &&
+            !MISSING_CMD_IGNORE.has(candidate) &&
+            !/^\d+$/.test(candidate)
+          ) {
+            missingToolsSet.add(candidate);
+          }
+        }
+      }
+    }
     if (
       Number.isFinite(obsMs) &&
       obsMs >= firstCveLeadMs &&
@@ -3084,6 +3151,7 @@ export function assembleInvestigation(opts: {
       : {}),
     ...(resolvedHostCount > 0 ? { resolvedHostCount } : {}),
     ...(probedHostCount > 0 ? { probedHostCount } : {}),
+    ...(missingToolsSet.size ? { missingTools: [...missingToolsSet].slice(0, 6) } : {}),
     consecutiveExploitFailures,
   };
 }

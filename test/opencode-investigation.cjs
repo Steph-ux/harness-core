@@ -1722,5 +1722,56 @@ module.exports = async ({ assert, jiti }) => {
     "unverified CVE hit emits LAB & ADVISORY FOLLOW-UP directive",
   );
 
+  // MISSING TOOL self-install directive fires on command-not-found and clears after install/success
+  const missingToolObs = [
+    {
+      tool: "cyber_process",
+      hash: "mt-1",
+      success: false,
+      timestamp: new Date(nowMs - 5000).toISOString(),
+      input: { action: "read", id: "proc-mt-1" },
+      output: JSON.stringify({
+        status: "failed",
+        exitCode: 127,
+        trace: "bash: line 4: redis-cli: command not found\n",
+      }),
+    },
+  ];
+  const missingState = assembleInvestigation({
+    observations: missingToolObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const missingDir = directives(missingState).find((d) => d.text.includes("MISSING TOOL:"));
+  assert.ok(
+    missingDir && missingDir.priority === "mandatory" && missingDir.text.includes("redis-cli"),
+    "command-not-found failure emits mandatory MISSING TOOL directive for redis-cli",
+  );
+
+  const resolvedToolState = assembleInvestigation({
+    observations: [
+      ...missingToolObs,
+      {
+        tool: "cyber_toolbox",
+        hash: "mt-2",
+        success: true,
+        timestamp: new Date(nowMs - 3000).toISOString(),
+        input: { action: "ensure", name: "redis-cli" },
+        output: JSON.stringify([{ name: "redis-cli", wasPresent: false, installed: true, method: "apt" }]),
+      },
+    ],
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(
+    directives(resolvedToolState).some((d) => d.text.includes("MISSING TOOL:")),
+    false,
+    "MISSING TOOL directive clears once cyber_toolbox ensure installs the binary",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

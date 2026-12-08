@@ -1994,7 +1994,7 @@ export default {
     await ctx.tool.transform((editor: any) => {
       editor.add({
         name: "cyber_toolbox",
-        description: "Discover actual host/CLI/managed capabilities; ensure installs a catalogued tool only after an operator once-decision; knowledge-search reads the configured reference database without making findings; propose and validate scripts, activate instantly, and roll back. Native shell permissions still apply. Launching a command never installs one.",
+        description: "Discover actual host/CLI/managed capabilities; ensure installs missing catalogued tools, APT-resolvable binaries, or explicit method+package specs (via normal shell permission or state/auto-install, refreshing the live capability index); knowledge-search reads the configured reference database without making findings; propose and validate scripts, activate instantly, and roll back. Launching a command never installs one.",
         input: {
           type: "object",
           properties: {
@@ -2003,7 +2003,9 @@ export default {
             refresh: { type: "boolean" },
             global: { type: "boolean" },
             objectives: { type: "array", items: { type: "string" }, maxItems: 25 },
-            names: { type: "array", items: { type: "string" }, maxItems: 10 },
+            names: { type: "array", items: { type: "string" }, maxItems: 20 },
+            method: { type: "string", enum: ["apt", "pipx", "pip", "go", "npm", "cargo"] },
+            package: { type: "string" },
             offset: { type: "integer", minimum: 0 },
             limit: { type: "integer", minimum: 1, maximum: 40 },
             name: { type: "string" },
@@ -2062,28 +2064,52 @@ export default {
             return { content: JSON.stringify(gaps) };
           }
           if (action === "ensure") {
-            const { ensureMany } = await importFresh(
+            const { ensureManySpecs, isAutoInstallEnabled } = await importFresh(
               path.join(coreRoot(), "src", "installable.ts"),
             );
             const names: string[] = Array.isArray(input.names)
-              ? input.names.slice(0, 10).map(String)
-              : typeof input.name === "string" ? [input.name] : [];
+              ? input.names.slice(0, 20).map(String)
+              : typeof input.name === "string"
+                ? [input.name]
+                : [];
             if (!names.length) throw new Error("Provide name or names to ensure");
-            await assertOperatorDecision(
-              ctx,
-              context,
-              "ensure-tool:" + names.join(","),
-            );
-            const results = ensureMany(names);
+            const specs = names.map((toolName) => ({
+              name: toolName,
+              ...(names.length === 1 && typeof input.method === "string"
+                ? { method: input.method }
+                : {}),
+              ...(names.length === 1 && typeof input.package === "string"
+                ? { package: input.package }
+                : {}),
+              allowAptFallback: true,
+            }));
+            if (!isAutoInstallEnabled(stateRoot())) {
+              await assertOperatorDecision(
+                ctx,
+                context,
+                "ensure-tool:" + specs.map((s) => s.package || s.name).join(","),
+              );
+            }
+            const results = ensureManySpecs(specs);
+            let installedAny = false;
             for (const r of results) {
+              if (r.installed && !r.wasPresent) installedAny = true;
               knowledge.audit(scope, "tools.ensure", {
                 sessionID: context.sessionID,
                 name: r.name,
                 wasPresent: r.wasPresent,
                 installed: r.installed,
                 method: r.method,
+                package: r.package,
                 error: r.error,
               });
+            }
+            if (installedAny) {
+              try {
+                toolRegistry.scan(true);
+              } catch {
+                /* Best-effort capability cache refresh after installation. */
+              }
             }
             return { content: JSON.stringify(results) };
           }

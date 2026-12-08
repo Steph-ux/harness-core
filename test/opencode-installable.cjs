@@ -3,9 +3,15 @@ const os = require("node:os");
 const path = require("node:path");
 const CORE = path.resolve(__dirname, "..");
 module.exports = async ({ assert, jiti }) => {
-  const { lookupInstall, listInstallable, ensure, isPresent } = jiti(
-    path.join(CORE, "src", "installable.ts"),
-  );
+  const {
+    lookupInstall,
+    listInstallable,
+    ensure,
+    ensureSpec,
+    validateDynamicSpec,
+    isAutoInstallEnabled,
+    isPresent,
+  } = jiti(path.join(CORE, "src", "installable.ts"));
   const { TOOL_NOTES } = jiti(path.join(CORE, "src", "tool-catalog.ts"));
 
   // Catalog is populated.
@@ -204,5 +210,58 @@ module.exports = async ({ assert, jiti }) => {
       }
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  }
+
+  // Expanded protocol/DB/container/DNS catalog + alias lookup + dynamic validation + auto-install flag
+  for (const [toolName, expectedMethod, expectedPkg] of [
+    ["redis-cli", "apt", "redis-tools"],
+    ["psql", "apt", "postgresql-client"],
+    ["mysql", "apt", "default-mysql-client"],
+    ["smbclient", "apt", "smbclient"],
+    ["ldapsearch", "apt", "ldap-utils"],
+    ["snmpwalk", "apt", "snmp"],
+    ["podman", "apt", "podman"],
+    ["docker", "apt", "docker.io"],
+    ["alterx", "go", "github.com/projectdiscovery/alterx/cmd/alterx@latest"],
+    ["shuffledns", "go", "github.com/projectdiscovery/shuffledns/cmd/shuffledns@latest"],
+    ["puredns", "go", "github.com/d3mondev/puredns/v2@latest"],
+    ["enum4linux-ng", "pipx", "enum4linux-ng"],
+    ["mitmproxy", "pipx", "mitmproxy"],
+  ]) {
+    const entry = lookupInstall(toolName);
+    assert.ok(entry, `${toolName} is in expanded installable catalog`);
+    assert.equal(entry.method, expectedMethod, `${toolName} uses ${expectedMethod}`);
+    assert.equal(entry.package, expectedPkg, `${toolName} maps to package ${expectedPkg}`);
+  }
+  assert.equal(lookupInstall("redis-tools")?.name, "redis-cli", "APT package alias resolves to redis-cli entry");
+  assert.equal(lookupInstall("mariadb")?.name, "mysql", "binary alias mariadb resolves to mysql entry");
+  assert.equal(lookupInstall("r2")?.name, "radare2", "binary alias r2 resolves to radare2 entry");
+
+  // Dynamic package spec validation rejects shell metacharacters and leading flags
+  assert.equal(validateDynamicSpec("redis-cli", "apt", "redis-tools").ok, true, "valid apt spec passes");
+  assert.equal(validateDynamicSpec("mytool", "apt", "-oProxyCommand=id").ok, false, "leading dash apt pkg rejected");
+  assert.equal(validateDynamicSpec("mytool", "apt", "pkg;id").ok, false, "shell metachar apt pkg rejected");
+  assert.equal(validateDynamicSpec("mytool", "go", "example.com/pkg/cmd@latest").ok, true, "valid go spec passes");
+  assert.equal(validateDynamicSpec("mytool", "go", "example.com/pkg/cmd").ok, false, "go spec without @version rejected");
+  const badSpecRes = ensureSpec({ name: "bad;tool", method: "apt", package: "redis-tools" });
+  assert.equal(badSpecRes.installed, false, "ensureSpec rejects invalid tool name");
+  assert.match(badSpecRes.error ?? "", /Invalid tool name/);
+
+  // isAutoInstallEnabled reads HARNESS_AUTO_INSTALL and <stateRoot>/auto-install
+  const tmpAuto = fs.mkdtempSync(path.join(os.tmpdir(), "harness-autoinst-"));
+  const savedAuto = process.env.HARNESS_AUTO_INSTALL;
+  try {
+    delete process.env.HARNESS_AUTO_INSTALL;
+    assert.equal(isAutoInstallEnabled(tmpAuto), false, "auto-install defaults to false when unset");
+    fs.writeFileSync(path.join(tmpAuto, "auto-install"), "# opt-in\n1\n", { mode: 0o600 });
+    assert.equal(isAutoInstallEnabled(tmpAuto), true, "auto-install enabled by state/auto-install file");
+    process.env.HARNESS_AUTO_INSTALL = "0";
+    assert.equal(isAutoInstallEnabled(tmpAuto), false, "HARNESS_AUTO_INSTALL=0 overrides state file");
+    process.env.HARNESS_AUTO_INSTALL = "1";
+    assert.equal(isAutoInstallEnabled(path.join(tmpAuto, "empty")), true, "HARNESS_AUTO_INSTALL=1 enables auto-install");
+  } finally {
+    if (savedAuto === undefined) delete process.env.HARNESS_AUTO_INSTALL;
+    else process.env.HARNESS_AUTO_INSTALL = savedAuto;
+    fs.rmSync(tmpAuto, { recursive: true, force: true });
   }
 };

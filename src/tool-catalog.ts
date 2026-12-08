@@ -190,6 +190,20 @@ export const TOOL_NOTES: Record<string, string> = {
   assetfinder: "Find related domains and subdomains passively",
   theharvester: "OSINT email, subdomain and host harvesting",
   censys: "Internet-wide host and TLS certificate search",
+  "redis-cli": "Redis protocol CLI client for service and key inspection",
+  psql: "PostgreSQL interactive CLI client for database inspection",
+  mysql: "MySQL/MariaDB CLI client for database inspection",
+  sqlite3: "SQLite3 database inspection CLI",
+  smbclient: "SMB/CIFS client for share enumeration and access checks",
+  ldapsearch: "LDAP directory search and bind CLI utility",
+  snmpwalk: "SNMP OID enumeration client",
+  onesixtyone: "Fast SNMP community string scanner",
+  jq: "Command-line JSON processor for structured evidence parsing",
+  "7z": "Archive extraction utility for firmware and artifact analysis",
+  podman: "Rootless OCI container runtime for isolated local labs",
+  alterx: "Fast customizable subdomain wordlist permutation generator",
+  shuffledns: "Massdns wrapper for active DNS resolution and discovery",
+  puredns: "Fast domain resolver with wildcard filtering",
 };
 
 export const SECURITY_SHORT_TERMS = new Set([

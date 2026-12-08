@@ -1203,7 +1203,7 @@ export class ToolRegistry {
     const ordered = [...managedSelected, ...reservedMcp, ...otherSelected];
     const header = [
       "Harness capabilities. The inventory is live and is not proof of tool use.",
-      "Before acting, compare applicable tools with cyber_toolbox discover; do not claim unavailable tools were executed.",
+      "Before acting, compare applicable tools with cyber_toolbox discover; install missing binaries via cyber_toolbox ensure rather than skipping a check, and do not claim unavailable tools were executed.",
       ...(mcpServers.length
         ? [
             `Active MCP servers (${mcpServers.length}): ${mcpServers.map(([ns, n]) => `${ns}(${n})`).join(", ")}. Discover tools in execute via search({ namespace: "<server>", query: "..." }) and invoke as tools.<server>.<tool>(...) (or tools["<server>"].<tool>(...) when the name contains "-"); also indexed in cyber_toolbox discover.`,
