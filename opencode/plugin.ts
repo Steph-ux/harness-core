@@ -1181,6 +1181,8 @@ export default {
           | { type: string; count: number; sample: string[] }[]
           | undefined;
         let missionEntityCount: number | undefined;
+        let boundedMissionObs: any[] = [];
+        let missionEntities: { type: string; key: string; label?: string }[] = [];
         try {
           const allowedObsIds = new Set<string>();
           for (const f of allMissionFindings) {
@@ -1193,19 +1195,30 @@ export default {
               if (typeof eid === "string") allowedObsIds.add(eid);
             }
           }
+          const missionObsList: any[] = [];
           for (const sid of allowedSessionSet) {
             try {
               for (const obs of knowledge.observationsForSession(sid, scope, 200)) {
                 if (!afterCutoff(obs?.timestamp)) continue;
                 if (typeof obs?.id === "string") allowedObsIds.add(obs.id);
+                missionObsList.push(obs);
               }
             } catch {
               /* Session may have no recorded observations yet. */
             }
           }
+          if (missionObsList.length > 1) {
+            missionObsList.sort((a, b) =>
+              String(a?.timestamp ?? "").localeCompare(String(b?.timestamp ?? "")),
+            );
+          }
+          boundedMissionObs =
+            missionObsList.length > 400
+              ? missionObsList.slice(-400)
+              : missionObsList;
           const rawEntities = (mission || !platform.active(scope))
             ? platform
-                .entities(scope, { limit: 60 })
+                .entities(scope, { limit: 100 })
                 .filter((ent: any) => {
                   const entObs = Array.isArray(ent?.observationIds)
                     ? ent.observationIds
@@ -1217,6 +1230,11 @@ export default {
                   return afterCutoff(ent?.updated);
                 })
             : [];
+          missionEntities = rawEntities.map((ent: any) => ({
+            type: String(ent?.type ?? ""),
+            key: String(ent?.key ?? ""),
+            ...(typeof ent?.label === "string" ? { label: ent.label } : {}),
+          }));
           if (mission || !otherMissionActive) {
             missionEntityCount = rawEntities.length;
           }
@@ -1246,13 +1264,21 @@ export default {
           const missionOpenStage = mission?.nodes.find(
             (n: any) => n.state === "RUNNING",
           )?.id;
+          const recentSessionObs = knowledge
+            .observationsForSession(proofSessionID, scope, 30)
+            .filter((o: any) => afterCutoff(o?.timestamp));
           invState = assembleInvestigation({
-            observations: knowledge
-              .observationsForSession(proofSessionID, scope, 30)
-              .filter((o: any) => afterCutoff(o?.timestamp)),
+            observations: recentSessionObs,
+            ...(boundedMissionObs.length > recentSessionObs.length
+              ? { missionObservations: boundedMissionObs }
+              : {}),
             tasks: invTasks,
             hypotheses: investigation.hypotheses(scope, mission?.id),
             findings: allMissionFindings,
+            ...(missionEntities.length ? { entities: missionEntities } : {}),
+            ...(Array.isArray(mission?.boundaries) && mission.boundaries.length
+              ? { missionBoundaries: mission.boundaries }
+              : {}),
             coverage,
             nowMs: invNowMs,
             entityCount: missionEntityCount,
@@ -1464,13 +1490,49 @@ export default {
                 if (!procedureSkills.includes(id) && procedureSkills.length < 2)
                   procedureSkills.push(id);
             }
+            // Surface-driven procedure injection: attach relevant deep-audit
+            // procedures when mission signals detect unverified surfaces, even
+            // if the user prompt did not mention those keywords.
+            if (invState) {
+              const surfaceSkills: string[] = [];
+              if (invState.hasPaymentSurface) {
+                surfaceSkills.push("harness-business-logic");
+              }
+              if (
+                (invState.unverifiedCveLeads?.length ?? 0) > 0 ||
+                (invState.detectedTechnologies?.length ?? 0) >= 2
+              ) {
+                surfaceSkills.push("harness-component-cve");
+              }
+              if (
+                invState.hasApexScope &&
+                (invState.subdomainSourcesUsed?.length ?? 0) > 0 &&
+                (invState.subdomainSourcesUsed?.length ?? 0) < 4
+              ) {
+                surfaceSkills.push("harness-subdomain-enum");
+              }
+              const missingInput = invState.missingInputValidationClasses ?? [];
+              if (invState.hasParameterizedSurface && missingInput.length > 0) {
+                if (missingInput.some((c: string) => /XSS/i.test(c))) {
+                  surfaceSkills.push("harness-xss");
+                }
+                if (missingInput.some((c: string) => /SQLi/i.test(c))) {
+                  surfaceSkills.push("harness-sqli");
+                }
+              }
+              for (const id of surfaceSkills) {
+                if (!procedureSkills.includes(id) && procedureSkills.length < 3) {
+                  procedureSkills.push(id);
+                }
+              }
+            }
             const loadedParts = procedureSkills
               .map((id) => ({
                 id,
-                body: procedureExcerpt(readSkillBody(id), 1400),
+                body: procedureExcerpt(readSkillBody(id), 1150),
               }))
               .filter((part) => Boolean(part.body));
-            const procedure = procedureBlock(loadedParts, 3000);
+            const procedure = procedureBlock(loadedParts, 3400);
             if (
               procedure &&
               !event.system.some(
@@ -1494,7 +1556,7 @@ export default {
               );
               knowledge.audit(scope, "context.procedure", {
                 sessionID: event.sessionID,
-                skills: loadedParts.slice(0, 2).map((part) => part.id),
+                skills: loadedParts.slice(0, 3).map((part) => part.id),
                 chars: procedure.length,
               });
             }
@@ -2194,11 +2256,16 @@ export default {
       editor.add({
         name: "cyber_cve",
         description:
-          "Look up known vulnerabilities. Use lookup for a single OSV package, batch for multiple OSV packages (up to 20), and search for services/servers/technologies (queries NVD + searchsploit). Results are enriched with CISA KEV, FIRST EPSS, attackScope (external/local_only), deterministic priority (hot/elevated/standard/local-only), and distro backport warnings. The investigation arbiter nudges you to run this after reconnaissance.",
+          "Look up known vulnerabilities. Use lookup for a single OSV package or a direct CVE identifier (cve='CVE-YYYY-NNNN'), batch for multiple OSV packages (up to 20), and search for services/servers/technologies (queries NVD + searchsploit). Results are enriched with CISA KEV, FIRST EPSS, attackScope (external/local_only), deterministic priority (hot/elevated/standard/local-only), and distro backport warnings. The investigation arbiter nudges you to run this after reconnaissance.",
         input: {
           type: "object",
           properties: {
             action: { type: "string", enum: ["lookup", "batch", "search"] },
+            cve: {
+              type: "string",
+              description:
+                "CVE identifier (e.g. 'CVE-2024-27956') for direct NVD + searchsploit + KEV/EPSS lookup on action='lookup' or action='search'.",
+            },
             technology: {
               type: "string",
               description: "For search: the technology name (e.g. 'Apache', 'OpenSSH', 'WordPress').",
@@ -2277,6 +2344,29 @@ export default {
             }
             return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
           };
+          const CVE_ID_RE = /^CVE-\d{4}-\d{4,}$/i;
+          const rawCve =
+            typeof input.cve === "string" ? input.cve.trim() : "";
+          if (
+            rawCve &&
+            (input.action === "lookup" || input.action === "search")
+          ) {
+            if (!CVE_ID_RE.test(rawCve)) {
+              throw new Error(
+                "Invalid CVE identifier (expected CVE-YYYY-NNNN)",
+              );
+            }
+            const result = await multiSourceLookup(
+              rawCve.toUpperCase(),
+              undefined,
+              {
+                enrich: true,
+                filterLocalOnly: Boolean(input.filterLocalOnly),
+                signal: context?.signal,
+              },
+            );
+            return { content: JSON.stringify(result) };
+          }
           if (input.action === "search") {
             const rawTech =
               typeof input.technology === "string" && input.technology.trim()
@@ -2476,8 +2566,18 @@ export default {
           }
           if (input.action !== "lookup") throw new Error("Unknown CVE action");
           const ecosystem = String(input.ecosystem ?? "");
-          if (!OSV_ECOSYSTEMS.includes(ecosystem as any))
+          if (!OSV_ECOSYSTEMS.includes(ecosystem as any)) {
+            if (
+              (typeof input.technology === "string" &&
+                input.technology.trim()) ||
+              (typeof input.query === "string" && input.query.trim())
+            ) {
+              throw new Error(
+                'action="lookup" is for OSV packages (requires ecosystem + package) or a CVE id (cve="CVE-YYYY-NNNN"). For services/technologies use action="search" with technology.',
+              );
+            }
             throw new Error("Unsupported OSV ecosystem");
+          }
           const name = String(input.package ?? "").trim();
           if (!validPackageName(name))
             throw new Error("Invalid package name");

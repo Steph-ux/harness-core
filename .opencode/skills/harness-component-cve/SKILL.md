@@ -23,13 +23,24 @@ cyber_process argv=["trivy","fs","<evidence-dir>"]
 
 Record name + version as written (`Plesk 18.0.81`, `XenForo 2.1.10 P2`). One inventory observation. If Trivy flagged a CVE, cite it; otherwise `no NVD CVE at this version`.
 
-### 2. Lab of the same public version
+### 2. Lab of the same public version (container or local native sandbox)
+
+If a container runtime (`docker` or `podman`) is installed:
 
 ```
 cyber_process argv=["docker","pull","<public-image>:<tag>"]
 ```
 
-or a vendor tarball hashed into `/tmp/cve-lab-<name>`. Record image digest / commit. The lab is the only fuzz target. Network-isolate it.
+If no container runtime is installed on the host, build an isolated local native sandbox in `/tmp/cve-lab-<name>` using the exact public release archive or git tag, pinned dependencies (`python3 -m venv`, `npm ci`, PHP built-in server, or Java JAR), and bind strictly to `127.0.0.1:<lab-port>` with no outbound network access. Record image digest, archive SHA-256, or commit hash. The lab is the only fuzz/adaptation target.
+
+### 2b. Root-cause differential when a matching version resists standard verification
+
+When `cyber_cve` (`action="search"` or `action="lookup"` with `cve="CVE-YYYY-NNNN"`) flags a known advisory for a version confirmed in evidence, yet standard verification does not reproduce on the live host, do not stop at a single failed check:
+
+1. **Reproduce the exact component version in the local sandbox** (container or `/tmp/cve-lab-<name>` native runtime) and confirm the advisory trigger works in the clean default configuration first.
+2. **Isolate the blocking differential** one factor at a time: reverse-proxy/WAF header or path normalization, feature flags or config settings, authentication or route-prefix prerequisites, or vendor/distro security backports (inspect changelog / upstream patch diff).
+3. **Iterate in the lab only**: adjust request framing, route path, or configuration parameters in the local sandbox to verify whether an alternative reachable code path exists under the observed deployment constraints.
+4. **Confirm with paired controls**: require a fresh positive reproduction with a new canary marker, a benign-input control, and a patched-version negative control where the identical input misses cleanly.
 
 ### 3. White-box — one sink class
 

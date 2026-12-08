@@ -106,6 +106,12 @@ Before calling `cyber_finding action="create"` (especially for `medium`/`high`/`
 3. **Executable PoC + capture ready**: exploit findings cite a standalone reproducible script executed from `pocs/` plus an isolated visual capture (`cyber_capture`).
 4. **Update `cyber_tasks`**: mark the covered branch `complete` (with observation id) or `block` (with reason) right after triaging.
 
+### Version-to-CVE and Local Lab Escalation
+
+Whenever reconnaissance exposes a versioned service, CMS, plugin, or runtime (`httpx -tech-detect`, headers, JS bundles, `nmap -sV`):
+1. Run `cyber_cve` (`action="search"` with `technology` + `version`, or `action="lookup"` with `cve="CVE-YYYY-NNNN"` or OSV `ecosystem` + `package`) before closing analysis.
+2. When an advisory matches the deployed version but standard verification does not reproduce, transition to `harness-component-cve` to reproduce the exact public build in an isolated local sandbox (`/tmp/cve-lab-*` container or native runtime) and diagnose whether a WAF rule, configuration flag, route prerequisite, or distro backport explains the difference.
+
 ### Finding packet
 
 Attach claim, original request, fresh reproduction, negative control and limitation.

@@ -13,29 +13,32 @@ Approved scope must include the apex. Every command goes through `cyber_process`
 
 ## Steps
 
-### 1. Three passive sources
+### 1. Multi-source passive and archive union (never stop at one collector)
 
-Each its own observation:
+Each source is its own observation. Combine all installed independent collectors:
 
 ```
 cyber_process argv=["bbot","-t","<apex>","-p","subdomain-enum","-rf","passive","-em","dnsbrute","dnsbrute_mutations","--no-deps","-y","--json","-o","<evidence-dir>"]
 cyber_process argv=["amass","enum","-d","<apex>","-passive","-o","<evidence-dir>/amass.txt"]
 cyber_process argv=["subfinder","-d","<apex>","-all","-o","<evidence-dir>/subfinder.txt"]
+cyber_process argv=["assetfinder","--subs-only","<apex>"]
+cyber_process argv=["gau","--subs","<apex>"]
+cyber_process argv=["waymore","-i","<apex>","-mode","U","-oU","<evidence-dir>/waymore.txt"]
 ```
 
-Missing tool → `not-tested` for that source, continue with the others.
+Also extract hostnames from CT logs (`harness-ct-logs`), TLS SANs (`tlsx`), and `tools.maltego.osint_domain_to_dns` / `tools.maltego.osint_run_pipeline` when the Maltego MCP is active. Missing tool → `not-tested` for that source, continue with all other installed sources.
 
 ### 2. Merge
 
 Unique, only `*.apex`. Rest = out-of-scope. Normalize trailing dots, IDN/punycode, case. Observation for `candidates.txt`.
 
-### 3. Re-resolve
+### 3. Re-resolve (with ANSI-safe output and resolver fallback)
 
 ```
-cyber_process argv=["dnsx","-l","<evidence-dir>/candidates.txt","-resp","-o","<evidence-dir>/dnsx.json"]
+cyber_process argv=["dnsx","-l","<evidence-dir>/candidates.txt","-resp","-nc","-o","<evidence-dir>/dnsx.txt"]
 ```
 
-Only dnsx-resolved names advance. NXDOMAIN stays candidate.
+If default local DNS resolution returns 0 records on a non-empty candidate list, retry explicitly with `-r 1.1.1.1,8.8.8.8,9.9.9.9` and record both observations. Only dnsx-resolved names advance, and **100% of resolved hosts** must be probed with `httpx -tech-detect -status-code -tls-probe` before closing discovery. NXDOMAIN stays candidate.
 
 ### 4. CT cross-check
 

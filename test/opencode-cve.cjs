@@ -1040,6 +1040,83 @@ module.exports = async ({ assert, jiti }) => {
       } finally {
         globalThis.fetch = prevFetch;
       }
+
+      // Direct CVE-ID lookup via queryNvd + cyber_cve(action="lookup"|"search", cve="CVE-...")
+      const seenNvdUrls = [];
+      const prevFetch2 = globalThis.fetch;
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes("services.nvd.nist.gov")) {
+          seenNvdUrls.push(u);
+          return new Response(
+            JSON.stringify({
+              vulnerabilities: [
+                {
+                  cve: {
+                    id: "CVE-2024-27956",
+                    descriptions: [{ lang: "en", value: "SQL injection in WordPress Automatic plugin." }],
+                    metrics: {
+                      cvssMetricV31: [
+                        {
+                          cvssData: {
+                            baseScore: 9.8,
+                            baseSeverity: "CRITICAL",
+                            vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                          },
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (u.includes("api.first.org")) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200 });
+        }
+        if (u.includes("cisa.gov")) {
+          return new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+      };
+      try {
+        const cveTool = fixture.tools.get("cyber_cve");
+        const directLookup = JSON.parse(
+          (await cveTool.execute({ action: "lookup", cve: "cve-2024-27956" }, { sessionID: "ses-cve-id" })).content,
+        );
+        assert.equal(directLookup.query, "CVE-2024-27956", "direct cve lookup normalizes CVE id");
+        assert.ok(
+          seenNvdUrls.some((u) => u.includes("cveId=CVE-2024-27956")),
+          "direct CVE id queries NVD v2 using cveId parameter",
+        );
+        assert.ok(
+          directLookup.results.some((r) => r.id === "CVE-2024-27956"),
+          "direct cve lookup returns matched NVD entry",
+        );
+
+        const directSearch = JSON.parse(
+          (await cveTool.execute({ action: "search", cve: "CVE-2024-27956" }, { sessionID: "ses-cve-id" })).content,
+        );
+        assert.ok(
+          directSearch.results.some((r) => r.id === "CVE-2024-27956"),
+          "action=search also accepts cve parameter",
+        );
+
+        await assert.rejects(
+          () => cveTool.execute({ action: "lookup", cve: "not-a-cve" }, { sessionID: "ses-cve-id" }),
+          /Invalid CVE identifier/,
+          "malformed cve parameter is rejected cleanly",
+        );
+        await assert.rejects(
+          () => cveTool.execute({ action: "lookup", technology: "Keycloak" }, { sessionID: "ses-cve-id" }),
+          /action="search"/,
+          "lookup with technology guides caller to action=search instead of cryptic ecosystem error",
+        );
+      } finally {
+        globalThis.fetch = prevFetch2;
+      }
     } finally {
       if (typeof unload === "function") unload();
     }

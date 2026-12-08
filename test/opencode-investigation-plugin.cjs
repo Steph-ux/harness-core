@@ -196,7 +196,7 @@ module.exports = async ({ assert, jiti }) => {
   fs.mkdirSync(state2, { recursive: true });
   process.env.HARNESS_STATE_ROOT = state2;
 
-  const { ctx: ctx2, hooks: hooks2, tools: tools2 } = makeContext(ws2);
+  const { ctx: ctx2, hooks: hooks2, tools: tools2, contextEvent: contextEvent2 } = makeContext(ws2);
   await loadPlugin(plugin, ctx2);
   const tasksTool2 = tools2.get("cyber_tasks");
   const inv2 = tools2.get("cyber_investigation");
@@ -229,6 +229,54 @@ module.exports = async ({ assert, jiti }) => {
   // status also uses the fallback.
   const fbStatus = parse(await call2({ action: "status" }));
   assert.equal(fbStatus.coverage.total, 2, "status fallback also shows task-derived coverage");
+
+  // Long session (>35 observations): early versioned tech + payment signals survive past the 30-obs window
+  // and inject mandatory directives + surface-driven procedures without keywords in the user prompt.
+  const earlyTime = new Date(Date.now() - 40 * 1000).toISOString();
+  store2b.recordObservation({
+    id: "obs-long-early",
+    sessionId: "ses_fallback",
+    scope: scope2,
+    tool: "cyber_process",
+    input: { action: "run", argv: ["bash", "-lc", "subfinder -d example.test -all; httpx -l hosts.txt -tech-detect"] },
+    output: "Server: Apache/2.4.58\nWordPress 7.1.4\nhttps://checkout.example.test/payment?plan=pro",
+    success: true,
+    timestamp: earlyTime,
+  });
+  for (let i = 0; i < 34; i++) {
+    store2b.recordObservation({
+      id: `obs-long-pad-${i}`,
+      sessionId: "ses_fallback",
+      scope: scope2,
+      tool: "read",
+      input: { path: `/tmp/note-${i}.txt` },
+      output: `note ${i}`,
+      success: true,
+      timestamp: new Date(Date.now() - (35 - i) * 1000).toISOString(),
+    });
+  }
+  const longEvt = contextEvent2({
+    sessionID: "ses_fallback",
+    messages: [{ role: "user", content: "continue" }],
+  });
+  const longTransform = hooks2.get("context");
+  assert.ok(longTransform, "context hook is registered");
+  await longTransform(longEvt);
+  const longJoined = longEvt.system
+    .map((b) => (typeof b?.text === "string" ? b.text : ""))
+    .join("\n");
+  assert.ok(
+    longJoined.includes("CVE CHECK:") && longJoined.includes("WordPress 7.1.4"),
+    "early versioned tech persists beyond 30-obs sliding window into CVE CHECK",
+  );
+  assert.ok(
+    longJoined.includes("PAYMENT & WORKFLOW LOGIC:"),
+    "early payment surface persists beyond 30-obs sliding window into PAYMENT & WORKFLOW LOGIC",
+  );
+  assert.ok(
+    longJoined.includes("SUBDOMAIN COMPLETENESS:"),
+    "early single-source subdomain discovery persists beyond 30-obs sliding window",
+  );
 
   store2b.close();
   await unloadPlugins();

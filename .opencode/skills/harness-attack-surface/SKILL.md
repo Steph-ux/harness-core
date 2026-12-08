@@ -13,30 +13,33 @@ Approved scope only. Every command goes through `cyber_process` with `argv`. `BB
 
 ## Steps (each step writes into `<evidence-dir>` and is its own observation)
 
-### A — Passive enumeration
+### A — Passive and historical enumeration (multi-source union)
+
+Run all installed independent collectors rather than relying on a single wrapper script:
 
 ```
 cyber_process argv=["bbot","-t","<apex>","-p","subdomain-enum","-rf","passive","--strict-scope","--no-deps","-y","--json","-o","<evidence-dir>"]
 cyber_process argv=["amass","enum","-d","<apex>","-passive","-o","<evidence-dir>/amass.txt"]
 cyber_process argv=["subfinder","-d","<apex>","-all","-o","<evidence-dir>/subfinder.txt"]
+cyber_process argv=["assetfinder","--subs-only","<apex>"]
 ```
-Merge → `candidates.txt` (dedup, only `*.apex` parent kept; rest out-of-scope).
+Extract additional in-scope hostnames from CT logs, `gau`/`waymore` archive URLs, and `tlsx` SAN certificates. Merge → `candidates.txt` (dedup, only `*.apex` parent kept; rest out-of-scope).
 
-### B — DNS resolution
-
-```
-cyber_process argv=["dnsx","-l","<evidence-dir>/candidates.txt","-resp","-o","<evidence-dir>/dnsx.json"]
-```
-Only resolved names advance. Unresolved stays candidate.
-
-### C — Liveness and TLS
+### B — DNS resolution (ANSI-safe + resolver fallback)
 
 ```
-cyber_process argv=["httpx","-l","<evidence-dir>/candidates.txt","-tls-probe","-cname","-tech-detect","-json","-o","<evidence-dir>/httpx.json"]
+cyber_process argv=["dnsx","-l","<evidence-dir>/candidates.txt","-resp","-nc","-json","-o","<evidence-dir>/dnsx.json"]
+```
+If default resolution returns 0 rows on non-empty `candidates.txt`, re-run with `-r 1.1.1.1,8.8.8.8,9.9.9.9`. Only resolved names advance (`resolved.txt`). Unresolved stays candidate.
+
+### C — Liveness and TLS (100% of resolved hosts)
+
+```
+cyber_process argv=["httpx","-l","<evidence-dir>/resolved.txt","-tls-probe","-cname","-tech-detect","-status-code","-json","-o","<evidence-dir>/httpx.json"]
 cyber_process argv=["python3","-c","import json,sys;items=[json.loads(l) for l in open(sys.argv[1]) if l.strip()];open(sys.argv[2],'w').write('\\n'.join(i['url'] for i in items if i.get('url')))","<evidence-dir>/httpx.json","<evidence-dir>/live-urls.txt"]
 cyber_process argv=["tlsx","-l","<evidence-dir>/live-urls.txt","-json","-o","<evidence-dir>/tlsx.json"]
 ```
-Any attributable HTTP response, including 401/403/404, supports HTTP liveness.
+Probe **every** resolved host (never stop at a partial subset). Any attributable HTTP response, including 401/403/404, supports HTTP liveness.
 Certificate validity is a separate property; invalid TLS does not mean the host is down.
 
 ### D — Historical URLs

@@ -1616,5 +1616,111 @@ module.exports = async ({ assert, jiti }) => {
     "validation stage does not trigger recon STAGE SYNC",
   );
 
+  // Multi-command bash -lc extraction + mission-wide persistent signals (CVE, Lab, Subdomain, Payment, XSS/SQLi)
+  const chainedTools = inv.allToolNamesFromShellCommand(
+    "cd /tmp; jq -r '.host' dnsx.json | sort -u > hosts.txt; wc -l hosts.txt; httpx -l hosts.txt -silent; naabu -list ips.txt",
+  );
+  assert.ok(chainedTools.includes("httpx"), "chained shell extraction captures httpx past jq/wc");
+  assert.ok(chainedTools.includes("naabu"), "chained shell extraction captures naabu");
+  assert.equal(chainedTools.includes("jq"), false, "shell noise helper jq is omitted");
+
+  const wrappedBashTools = inv.allExecutedTools({
+    tool: "cyber_process",
+    input: {
+      action: "run",
+      argv: ["bash", "-lc", "cd /tmp && subfinder -d example.test -all && dnsx -l c.txt -resp"],
+    },
+  });
+  assert.ok(
+    wrappedBashTools.includes("subfinder") && wrappedBashTools.includes("dnsx"),
+    "bash -lc wrapper recursively extracts subfinder and dnsx",
+  );
+
+  const surfaceObs = [];
+  for (let i = 0; i < 14; i++) {
+    surfaceObs.push({
+      tool: "cyber_process",
+      hash: `surf-${i}`,
+      success: true,
+      timestamp: new Date(nowMs - (20 - i) * 1000).toISOString(),
+      input:
+        i === 0
+          ? { action: "run", argv: ["bash", "-lc", "subfinder -d example.test -all; httpx -l hosts.txt -tech-detect"] }
+          : { action: "run", argv: ["curl", "-sS", `https://shop.example.test/api/v1/items?id=${i}`] },
+      output:
+        i === 0
+          ? "Server: Apache/2.4.58\nWordPress 7.1.4\nKeycloak 24.6.1\nhttps://checkout.example.test/payment"
+          : `{"url":"https://shop.example.test/api/v1/items?id=${i}","status":200}`,
+    });
+  }
+  const surfaceState = assembleInvestigation({
+    observations: surfaceObs,
+    tasks: [
+      { title: "Recon example.test", status: "completed", evidence: ["o1"], updatedAt: new Date(nowMs - 5000).toISOString() },
+      { title: "Checkout and billing flow", status: "pending", updatedAt: new Date(nowMs - 4000).toISOString() },
+    ],
+    hypotheses: [],
+    entities: [
+      { type: "domain", key: "example.test", label: "Example apex" },
+      { type: "host", key: "checkout.example.test", label: "Checkout portal" },
+    ],
+    missionBoundaries: ["*.example.test", "example.test"],
+    coverage: mkCov({ total: 2, tested: 1, untested: 1 }),
+    nowMs,
+    missionOpenStage: "recon",
+  });
+  const surfaceDirs = directives(surfaceState);
+  const cveDir = surfaceDirs.find((d) => d.text.includes("CVE CHECK:"));
+  assert.ok(
+    cveDir && cveDir.priority === "mandatory" && /WordPress 7\.1\.4|Keycloak 24\.6\.1|Apache 2\.4\.58/.test(cveDir.text),
+    "detected versioned technologies trigger mandatory CVE CHECK naming components",
+  );
+  assert.ok(
+    surfaceDirs.some((d) => d.priority === "mandatory" && d.text.includes("SUBDOMAIN COMPLETENESS:")),
+    "single subdomain source on apex scope triggers mandatory SUBDOMAIN COMPLETENESS",
+  );
+  assert.ok(
+    surfaceDirs.some((d) => d.text.includes("PAYMENT & WORKFLOW LOGIC:")),
+    "detected payment/checkout surface triggers PAYMENT & WORKFLOW LOGIC directive",
+  );
+  assert.ok(
+    surfaceDirs.some((d) => d.text.includes("INPUT VALIDATION COVERAGE:") && /XSS/.test(d.text) && /SQLi/.test(d.text)),
+    "parameterized HTTP/API endpoints without XSS/SQLi probes trigger INPUT VALIDATION COVERAGE",
+  );
+
+  // Adding cyber_cve hit without verification triggers LAB & ADVISORY FOLLOW-UP, and clears checked tech
+  const afterCveObs = [
+    ...surfaceObs,
+    {
+      tool: "cyber_cve",
+      hash: "cve-hit-1",
+      success: true,
+      timestamp: new Date(nowMs - 2000).toISOString(),
+      input: { action: "search", technology: "Keycloak", version: "24.6.1" },
+      output: JSON.stringify({
+        query: "Keycloak",
+        results: [{ id: "CVE-2024-8883", source: "nvd", summary: "Keycloak advisory" }],
+      }),
+    },
+  ];
+  const afterCveState = assembleInvestigation({
+    observations: afterCveObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov({ total: 2, tested: 1, untested: 1 }),
+    nowMs,
+  });
+  assert.equal(
+    (afterCveState.detectedTechnologies || []).some((t) => /keycloak/i.test(t)),
+    false,
+    "queried technology is removed from unchecked detectedTechnologies",
+  );
+  assert.ok(
+    directives(afterCveState).some(
+      (d) => d.text.includes("LAB & ADVISORY FOLLOW-UP:") && d.text.includes("CVE-2024-8883"),
+    ),
+    "unverified CVE hit emits LAB & ADVISORY FOLLOW-UP directive",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

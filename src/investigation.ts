@@ -539,6 +539,26 @@ export interface InvestigationState {
   missionOpenStage?: string;
   /** Active MCP server namespaces available to the session. */
   availableMcpServers?: readonly string[];
+  /** Versioned technologies/services detected in telemetry not yet checked via cyber_cve. */
+  detectedTechnologies?: readonly string[];
+  /** CVE lookup hits not yet followed up with a verification hypothesis or isolated sandbox check. */
+  unverifiedCveLeads?: readonly string[];
+  /** Payment/billing/checkout workflow surfaces detected without active business-logic invariant checks. */
+  hasPaymentSurface?: boolean;
+  /** Sample labels/keys of detected payment/billing surfaces. */
+  paymentSurfaceSamples?: readonly string[];
+  /** Dynamic parameterized web/API surfaces detected in mission telemetry. */
+  hasParameterizedSurface?: boolean;
+  /** Input-validation classes not yet exercised on parameterized surfaces. */
+  missingInputValidationClasses?: readonly string[];
+  /** Mission targets an apex/wildcard domain scope. */
+  hasApexScope?: boolean;
+  /** Distinct subdomain discovery sources observed so far. */
+  subdomainSourcesUsed?: readonly string[];
+  /** Count of resolved host entities recorded. */
+  resolvedHostCount?: number;
+  /** Count of probed URL entities recorded. */
+  probedHostCount?: number;
 }
 
 export interface Directive {
@@ -799,14 +819,97 @@ export function directives(state: InvestigationState): Directive[] {
     }
   }
 
-  // CVE lookup nudge: when recon tools ran but no CVE lookup was performed,
-  // the model is missing known vulnerabilities on the discovered stack.
+  // CVE lookup nudge: escalate to mandatory when versioned technologies are
+  // observed without cyber_cve verification; keep generic recon fallback.
   const hasRecon = RECON_TOOLS.some((t) => used.has(t));
   const hasCveLookup = used.has("cyber_cve") || used.has("trivy") || used.has("retire");
-  if (hasRecon && !hasCveLookup && state.observationCount > 5) {
+  const uncheckedTechs = state.detectedTechnologies ?? [];
+  if (uncheckedTechs.length > 0 && state.observationCount >= 5) {
+    result.push({
+      priority:
+        state.observationCount >= 10 || uncheckedTechs.length >= 2
+          ? "mandatory"
+          : "recommended",
+      text: `CVE CHECK: Versioned technologies detected without CVE verification (${uncheckedTechs.slice(0, 5).join(", ")}${uncheckedTechs.length > 5 ? "..." : ""}). Run cyber_cve action="search" (technology + version) or action="lookup" (cve="CVE-YYYY-NNNN" or OSV package) for each component, and correlate advisories with observed behavior.`,
+    });
+  } else if (hasRecon && !hasCveLookup && state.observationCount > 5) {
     result.push({
       priority: "recommended",
       text: 'CVE CHECK: Reconnaissance tools ran but no CVE lookup was performed. Use cyber_cve action="lookup"/"batch" for OSV packages and cyber_cve action="search" (NVD + searchsploit) for services, servers, CMS, appliances, or firmware (or run trivy/retire on collected artifacts). Known CVEs are low-hanging fruit.',
+    });
+  }
+
+  // Lab & advisory follow-up: when cyber_cve/searchsploit returned CVE leads
+  // without subsequent verification or isolated sandbox diagnosis.
+  const cveLeads = state.unverifiedCveLeads ?? [];
+  if (cveLeads.length > 0) {
+    result.push({
+      priority:
+        state.missionOpenStage === "validation" || state.observationCount >= 25
+          ? "mandatory"
+          : "recommended",
+      text: `LAB & ADVISORY FOLLOW-UP: CVE leads returned (${cveLeads.slice(0, 4).join(", ")}${cveLeads.length > 4 ? "..." : ""}) without verification follow-up. Check advisory prerequisites, distro backports, and configuration; if a matching version does not reproduce with a standard check, reproduce the exact component version in an isolated local sandbox (/tmp/cve-lab-* via container or local native runtime per harness-component-cve) to diagnose the root cause and validate with positive and patched/benign negative controls.`,
+    });
+  }
+
+  // Subdomain completeness: prevent stopping after a single partial collector
+  // when multiple independent passive/archive sources are available.
+  const subSources = state.subdomainSourcesUsed ?? [];
+  const inReconOrEnum =
+    state.missionOpenStage === "recon" ||
+    state.missionOpenStage === "enumeration" ||
+    (!state.missionOpenStage && state.observationCount >= 6);
+  if (
+    state.hasApexScope &&
+    inReconOrEnum &&
+    subSources.length > 0 &&
+    subSources.length < 4
+  ) {
+    const allRecommendedSources = [
+      "subfinder",
+      "amass",
+      "bbot",
+      "assetfinder",
+      "gau",
+      "waymore",
+      "tlsx",
+      "maltego",
+    ];
+    const missingSources = allRecommendedSources.filter(
+      (s) => !subSources.includes(s),
+    );
+    const probeNote =
+      (state.resolvedHostCount ?? 0) >= 8 && !used.has("httpx")
+        ? ` Also run httpx across all ${state.resolvedHostCount} resolved hosts.`
+        : " Probe 100% of dnsx-resolved hosts with httpx (-tech-detect -tls-probe).";
+    result.push({
+      priority: state.observationCount >= 12 ? "mandatory" : "recommended",
+      text: `SUBDOMAIN COMPLETENESS: Only ${subSources.length} subdomain discovery source(s) recorded (${subSources.join(", ")}). Combine additional independent sources (${missingSources.slice(0, 5).join(", ")}) before closing discovery so live subdomains are not missed.${probeNote}`,
+    });
+  }
+
+  // Payment & billing workflow logic: automatically require business-logic
+  // invariant verification whenever billing/checkout surfaces appear.
+  if (state.hasPaymentSurface && state.observationCount >= 8) {
+    const samples = (state.paymentSurfaceSamples ?? []).slice(0, 4).join(", ");
+    result.push({
+      priority: state.observationCount >= 15 ? "mandatory" : "recommended",
+      text: `PAYMENT & WORKFLOW LOGIC: Billing/payment surfaces detected${samples ? ` (${samples})` : ""} with no business-logic invariant tests recorded. Load harness-business-logic and verify server-side enforcement (amount/quantity bounds, step-order validation, idempotency/concurrency, callback verification) using reversible test bounds, an independent state read, and a negative control.`,
+    });
+  }
+
+  // Input validation coverage: ensure dynamic parameterized surfaces are not
+  // closed without differential reflection (XSS) and query (SQLi) checks.
+  const missingInputClasses = state.missingInputValidationClasses ?? [];
+  if (
+    state.hasParameterizedSurface &&
+    hasHttpTools &&
+    state.observationCount >= 12 &&
+    missingInputClasses.length > 0
+  ) {
+    result.push({
+      priority: state.observationCount >= 22 ? "mandatory" : "recommended",
+      text: `INPUT VALIDATION COVERAGE: Dynamic parameterized web/API surfaces were observed without systematic validation for: ${missingInputClasses.join("; ")}. Run bounded context-aware and differential checks (with positive and negative controls) on discovered parameters, forms, and API inputs, or record an explicit applicability blocker.`,
     });
   }
 
@@ -2344,26 +2447,170 @@ function extractExecuteSandboxTools(obs: {
     }
     if (!args) continue;
     if (fn === "bash" || fn === "shell") {
-      const cmdMatch = /(?:^|[{,\s])(?:command|cmd)\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/.exec(args);
-      const cmd = cmdMatch ? unquoteJsString(cmdMatch[1]) : null;
+      const cmdMatch = /(?:^|[{,\s])(?:command|cmd)\s*:\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/.exec(args);
+      const rawLit = cmdMatch ? cmdMatch[1] : null;
+      const cmd = rawLit
+        ? rawLit.startsWith("`")
+          ? rawLit.slice(1, -1).replace(/\$\{[^}]*\}/g, "/tmp/x")
+          : unquoteJsString(rawLit)
+        : null;
       if (cmd) {
-        const toks = commandTokensFromShellCommand(cmd);
-        const name = toks.length ? toolNameFromTokens(toks, fn) : "";
-        if (name && name !== fn) add(name);
+        const names = allToolNamesFromShellCommand(cmd);
+        for (const name of names) {
+          if (name && name !== fn) add(name);
+        }
+        if (!names.length) {
+          const toks = commandTokensFromShellCommand(cmd);
+          const name = toks.length ? toolNameFromTokens(toks, fn) : "";
+          if (name && name !== fn) add(name);
+        }
       }
     } else {
       const argvMatch = /(?:^|[{,\s])argv\s*:\s*\[([^\]]*)\]/.exec(args);
       if (argvMatch) {
         const toks: string[] = [];
-        for (const lit of argvMatch[1].matchAll(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g)) {
-          const val = unquoteJsString(lit[1]);
+        for (const lit of argvMatch[1].matchAll(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)/g)) {
+          const rawLit = lit[1];
+          const val = rawLit.startsWith("`")
+            ? rawLit.slice(1, -1).replace(/\$\{[^}]*\}/g, "/tmp/x")
+            : unquoteJsString(rawLit);
           if (val !== null) toks.push(val);
         }
         if (toks.length) {
-          const name = toolNameFromTokens(toks, "cyber_process");
-          if (name && name !== "cyber_process") add(name);
+          const names = allToolNamesFromTokens(toks);
+          for (const name of names) {
+            if (name && name !== "cyber_process") add(name);
+          }
+          if (!names.length) {
+            const name = toolNameFromTokens(toks, "cyber_process");
+            if (name && name !== "cyber_process") add(name);
+          }
         }
       }
+    }
+  }
+  return found;
+}
+
+const SHELL_NOISE_TOOLS = new Set([
+  "cd", "export", "true", "false", "echo", "printf", "pwd", ":", "jq", "wc",
+  "sort", "uniq", "tr", "cut", "xargs", "tee", "mkdir", "rm", "cp", "mv",
+  "cat", "head", "tail", "less", "more", "grep", "rg", "awk", "sed", "ls",
+  "find", "stat", "file", "which", "test", "touch", "chmod", "chown", "ln",
+  "sleep", "date", "basename", "dirname", "mktemp", "set", "trap",
+]);
+
+const KNOWN_SCRIPT_TOOL_RE =
+  /(?:^|[\\/])(recon-pipeline|ct-union|dns-convention|subdomain-merge|dalfox-wrapper|trivy-fs|content-discovery|san-et-stack|bypass403|host-sweep|nfs-fingerprint)\.py$/i;
+
+function allToolNamesFromTokens(
+  rawTokens: readonly string[],
+  depth = 0,
+): string[] {
+  const unwrapped = unwrapCommandTokens(rawTokens);
+  if (!unwrapped.length) return [];
+  const bin = path.posix.basename(unwrapped[0].replace(/\\/g, "/"));
+  if (!bin) return [];
+  const lowerBin = bin.toLowerCase();
+  if ((lowerBin === "bash" || lowerBin === "sh" || lowerBin === "zsh") && depth < 2) {
+    for (let i = 1; i < unwrapped.length - 1; i++) {
+      if (/^-[a-z]*c[a-z]*$/i.test(unwrapped[i])) {
+        const inner = allToolNamesFromShellCommand(unwrapped[i + 1], depth + 1);
+        if (inner.length) return inner;
+      }
+    }
+  }
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const push = (t: string) => {
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      found.push(t);
+    }
+  };
+  if (!PASSIVE_POC_TOOLS.has(lowerBin)) {
+    for (let i = 1; i < unwrapped.length; i++) {
+      const tok = unwrapped[i];
+      if (!tok) continue;
+      if (/^(?:[12&]?>>?|-o|-O|--output)$/i.test(tok)) {
+        i += 1;
+        continue;
+      }
+      if (/^(?:[12&]?>>?|-o|-O|--output=)/i.test(tok)) continue;
+      if (POC_ARG_RE.test(tok)) {
+        push("poc-script");
+        break;
+      }
+      const scriptMatch = KNOWN_SCRIPT_TOOL_RE.exec(tok);
+      if (scriptMatch) push(scriptMatch[1].toLowerCase());
+    }
+  }
+  if (!SHELL_NOISE_TOOLS.has(lowerBin)) {
+    push(bin);
+  }
+  return found;
+}
+
+export function allToolNamesFromShellCommand(raw: string, depth = 0): string[] {
+  const segments = splitChainedShellSegments(raw);
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const seg of segments) {
+    const tokens = tokenizeCommandString(seg);
+    if (!tokens.length) continue;
+    for (const name of allToolNamesFromTokens(tokens, depth)) {
+      if (!seen.has(name)) {
+        seen.add(name);
+        found.push(name);
+      }
+    }
+  }
+  return found;
+}
+
+export function allExecutedTools(obs: {
+  tool: string;
+  input?: unknown;
+  output?: string;
+}): string[] {
+  const input =
+    obs.input && typeof obs.input === "object"
+      ? (obs.input as Record<string, unknown>)
+      : undefined;
+  const found: string[] = [];
+  const seen = new Set<string>();
+  const add = (t: string) => {
+    if (t && !seen.has(t)) {
+      seen.add(t);
+      found.push(t);
+    }
+  };
+  if (obs.tool === "cyber_process") {
+    if (input?.action === "run" && Array.isArray(input.argv)) {
+      for (const t of allToolNamesFromTokens(input.argv.map((p) => String(p ?? "")))) {
+        add(t);
+      }
+    } else if (typeof obs.output === "string" && obs.output.trim().startsWith("{")) {
+      try {
+        const parsed = JSON.parse(obs.output) as Record<string, unknown>;
+        if (typeof parsed.command === "string" && parsed.command.trim()) {
+          for (const t of allToolNamesFromShellCommand(parsed.command.trim())) {
+            add(t);
+          }
+        }
+      } catch {
+        /* Ignore non-JSON cyber_process output. */
+      }
+    }
+  } else if ((obs.tool === "shell" || obs.tool === "bash") && input) {
+    const raw =
+      typeof input.command === "string"
+        ? input.command
+        : typeof input.cmd === "string"
+          ? input.cmd
+          : "";
+    if (raw.trim()) {
+      for (const t of allToolNamesFromShellCommand(raw.trim())) add(t);
     }
   }
   return found;
@@ -2403,20 +2650,50 @@ function executedToolName(obs: {
 // Assembly — the state the host computes on every turn
 // ---------------------------------------------------------------------------
 
+const TECH_VERSION_RE =
+  /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
+
+const PAYMENT_SURFACE_RE =
+  /\b(?:payment|paiement|checkout|billing|facture|mafacture|encaisse\w*|wallet|homecash|abonnement|subscription|stripe|fedapay|kkiapay|cinetpay|paypal|mobile[-_ ]?money|momo|cart|panier|coupon|promo[-_ ]?code|credit[-_ ]?balance|pro[-_ ]?plan)\b/i;
+
+const PAYMENT_TEST_HYP_RE =
+  /\b(?:price|amount|montant|quantity|quantit|coupon|promo|race|toctou|idempoten|step[- ]?skip|workflow|payment|paiement|checkout|billing|facture|subscription|abonnement|credit|wallet)\b/i;
+
+const PARAMETERIZED_SURFACE_RE =
+  /(?:\?[A-Za-z0-9_-]{1,32}=|<form\b|<input\b|openapi|swagger|\/graphql\b|\/api\/v?\d|wp-json|wp-admin|django|glpi)/i;
+
+const SUBDOMAIN_SOURCE_SET = new Set([
+  "subfinder",
+  "amass",
+  "bbot",
+  "assetfinder",
+  "ct-union",
+  "dns-convention",
+  "gau",
+  "waymore",
+  "tlsx",
+  "baddns",
+]);
+
+const CVE_RESULT_RE = /\bCVE-\d{4}-\d{4,}\b/gi;
+
+interface ObservationLike {
+  tool: string;
+  hash: string;
+  rawHash?: string | null;
+  success: boolean;
+  timestamp: string;
+  input?: unknown;
+  output?: string;
+}
+
 /**
  * Build the investigation state from the observation stream, the task tree
  * and the declared hypotheses/coverage.  Pure: the host passes what it read.
  */
 export function assembleInvestigation(opts: {
-  observations: readonly {
-    tool: string;
-    hash: string;
-    rawHash?: string | null;
-    success: boolean;
-    timestamp: string;
-    input?: unknown;
-    output?: string;
-  }[];
+  observations: readonly ObservationLike[];
+  missionObservations?: readonly ObservationLike[];
   tasks: readonly {
     title?: string;
     parentId?: string;
@@ -2431,12 +2708,22 @@ export function assembleInvestigation(opts: {
     severity?: string;
     status?: string;
   }[];
+  entities?: readonly {
+    type: string;
+    key: string;
+    label?: string;
+  }[];
+  missionBoundaries?: readonly string[];
   coverage: ReturnType<CoverageMap["summary"]>;
   nowMs: number;
   entityCount?: number;
   missionOpenStage?: string;
   availableMcpServers?: readonly string[];
 }): InvestigationState {
+  const signalObs =
+    opts.missionObservations && opts.missionObservations.length > 0
+      ? opts.missionObservations
+      : opts.observations;
   const calls: ToolCall[] = opts.observations.map((o) => ({
     tool: o.tool,
     outputHash: o.rawHash || o.hash,
@@ -2481,10 +2768,12 @@ export function assembleInvestigation(opts: {
     const obs = opts.observations[i];
     if (isNonTerminalProcessObs(obs)) continue;
     const resolved = executedToolName(obs);
+    const allResolved = allExecutedTools(obs);
     const sandboxTools = extractExecuteSandboxTools(obs);
     if (
       (isExploitTool(obs.tool) ||
         isExploitTool(resolved) ||
+        allResolved.some((t) => isExploitTool(t)) ||
         sandboxTools.some((t) => isExploitTool(t))) &&
       !obs.success
     ) {
@@ -2501,6 +2790,7 @@ export function assembleInvestigation(opts: {
     if (isNonTerminalProcessObs(o)) continue;
     const resolved = executedToolName(o);
     if (resolved) toolSet.add(resolved);
+    for (const t of allExecutedTools(o)) toolSet.add(t);
     const sandboxTools = extractExecuteSandboxTools(o);
     for (const t of sandboxTools) {
       toolSet.add(t);
@@ -2510,6 +2800,231 @@ export function assembleInvestigation(opts: {
       recentTools.push(resolved && resolved !== o.tool ? resolved : o.tool);
     }
   }
+  if (signalObs !== opts.observations) {
+    for (const o of signalObs) {
+      toolSet.add(o.tool);
+      if (isNonTerminalProcessObs(o)) continue;
+      const resolved = executedToolName(o);
+      if (resolved) toolSet.add(resolved);
+      for (const t of allExecutedTools(o)) toolSet.add(t);
+      for (const t of extractExecuteSandboxTools(o)) toolSet.add(t);
+    }
+  }
+
+  // Mission-wide signal extraction
+  const skillsLoaded = new Set<string>();
+  const queriedTechs = new Set<string>();
+  const detectedTechMap = new Map<string, string>();
+  const cveLeads = new Set<string>();
+  let firstCveLeadMs = Number.POSITIVE_INFINITY;
+  let hasPostCveFollowUp = false;
+  const subdomainSources = new Set<string>();
+  const paymentSamples = new Set<string>();
+  let hasPaymentMutationProbe = false;
+  let hasParameterizedSurface = false;
+  let hasXssValidation = false;
+  let hasSqliValidation = false;
+
+  for (const t of toolSet) {
+    const low = t.toLowerCase();
+    if (SUBDOMAIN_SOURCE_SET.has(low)) subdomainSources.add(low);
+    if (/(?:^|__)maltego(?:__|[._])/i.test(t)) subdomainSources.add("maltego");
+    if (low === "dalfox" || low === "xsstrike") hasXssValidation = true;
+    if (low === "sqlmap" || low === "nosqlmap") hasSqliValidation = true;
+  }
+
+  for (const o of signalObs) {
+    const inpObj =
+      o.input && typeof o.input === "object"
+        ? (o.input as Record<string, unknown>)
+        : undefined;
+    const inpText =
+      typeof o.input === "string"
+        ? o.input
+        : inpObj
+          ? JSON.stringify(inpObj)
+          : "";
+    const outText = typeof o.output === "string" ? o.output : "";
+    const obsMs = Date.parse(o.timestamp);
+
+    if (o.tool === "skill") {
+      const sid = String(inpObj?.id ?? inpObj?.name ?? "").trim().toLowerCase();
+      if (sid) {
+        skillsLoaded.add(sid);
+        if (sid === "harness-xss") hasXssValidation = true;
+        if (sid === "harness-sqli") hasSqliValidation = true;
+        if (sid === "harness-component-cve" && obsMs >= firstCveLeadMs) {
+          hasPostCveFollowUp = true;
+        }
+      }
+      continue;
+    }
+
+    if (o.tool === "cyber_cve") {
+      for (const field of ["technology", "query", "package", "cve"]) {
+        const val = inpObj?.[field];
+        if (typeof val === "string" && val.trim()) {
+          queriedTechs.add(val.trim().toLowerCase());
+        }
+      }
+      if (o.success && (/"results"\s*:\s*\[\s*\{/.test(outText) || /"vulnerabilities"\s*:\s*\[\s*\{/.test(outText))) {
+        for (const m of outText.slice(0, 6000).matchAll(CVE_RESULT_RE)) {
+          if (cveLeads.size < 6) cveLeads.add(m[0].toUpperCase());
+        }
+        if (Number.isFinite(obsMs) && obsMs < firstCveLeadMs) {
+          firstCveLeadMs = obsMs;
+        }
+      }
+      continue;
+    }
+
+    if (o.tool === "webfetch" && /crt\.sh|certspotter/i.test(inpText)) {
+      subdomainSources.add("ct-logs");
+    }
+
+    const obsTools = [
+      executedToolName(o),
+      ...allExecutedTools(o),
+      ...extractExecuteSandboxTools(o),
+    ];
+    if (
+      Number.isFinite(obsMs) &&
+      obsMs >= firstCveLeadMs &&
+      obsTools.some((t) => t === "poc-script" || t === "nuclei")
+    ) {
+      hasPostCveFollowUp = true;
+    }
+
+    if (/XSSCANARY/i.test(inpText)) hasXssValidation = true;
+    if (/\b(?:union\s+select|sleep\(|pg_sleep|waitfor\s+delay)\b/i.test(inpText)) {
+      hasSqliValidation = true;
+    }
+
+    const isDraftOrLedger =
+      o.tool === "cyber_finding" ||
+      o.tool === "cyber_report" ||
+      o.tool === "cyber_tasks" ||
+      o.tool === "cyber_investigation";
+
+    if (!isDraftOrLedger && outText) {
+      const scanOut = outText.slice(0, 4000);
+      for (const m of scanOut.matchAll(TECH_VERSION_RE)) {
+        const techName = m[1].replace(/\s+/g, " ");
+        const ver = m[2];
+        const key = `${techName.toLowerCase()} ${ver}`;
+        if (!detectedTechMap.has(key) && detectedTechMap.size < 12) {
+          detectedTechMap.set(key, `${techName} ${ver}`);
+        }
+      }
+      if (PARAMETERIZED_SURFACE_RE.test(scanOut) || PARAMETERIZED_SURFACE_RE.test(inpText.slice(0, 1000))) {
+        hasParameterizedSurface = true;
+      }
+      const payMatch = PAYMENT_SURFACE_RE.exec(inpText.slice(0, 800)) ?? PAYMENT_SURFACE_RE.exec(scanOut.slice(0, 1200));
+      if (payMatch && paymentSamples.size < 4) {
+        paymentSamples.add(payMatch[0].toLowerCase());
+      }
+      if (
+        PAYMENT_SURFACE_RE.test(inpText) &&
+        (/-X\s*(?:POST|PUT|PATCH)\b|repeater_send_request|intruder_start_attack|poc-script/i.test(
+          inpText,
+        ) ||
+          obsTools.includes("poc-script"))
+      ) {
+        hasPaymentMutationProbe = true;
+      }
+    }
+  }
+
+  let hasDomainEntity = false;
+  let resolvedHostCount = 0;
+  let probedHostCount = 0;
+  for (const ent of opts.entities ?? []) {
+    const etype = String(ent.type ?? "").toLowerCase();
+    const ekey = String(ent.key ?? "").trim();
+    const elabel = String(ent.label ?? "").trim();
+    const combined = `${ekey} ${elabel}`;
+    if (etype === "domain") hasDomainEntity = true;
+    if (etype === "host") resolvedHostCount += 1;
+    if (etype === "url") probedHostCount += 1;
+    if (etype === "technology" || etype === "service") {
+      for (const m of combined.matchAll(TECH_VERSION_RE)) {
+        const key = `${m[1].toLowerCase()} ${m[2]}`;
+        if (!detectedTechMap.has(key) && detectedTechMap.size < 12) {
+          detectedTechMap.set(key, `${m[1]} ${m[2]}`);
+        }
+      }
+    }
+    if (PAYMENT_SURFACE_RE.test(combined) && paymentSamples.size < 4) {
+      paymentSamples.add(ekey || elabel.slice(0, 40));
+    }
+    if (PARAMETERIZED_SURFACE_RE.test(combined)) {
+      hasParameterizedSurface = true;
+    }
+  }
+
+  for (const t of opts.tasks) {
+    const title = typeof t.title === "string" ? t.title : "";
+    if (PAYMENT_SURFACE_RE.test(title) && paymentSamples.size < 4) {
+      paymentSamples.add(title.slice(0, 48));
+    }
+  }
+
+  for (const h of opts.hypotheses) {
+    if (/\b(?:xss|cross[- ]?site|reflected|dom[- ]?sink)\b/i.test(h.text)) {
+      hasXssValidation = true;
+    }
+    if (/\b(?:sqli|sql[- ]?inject|nosql|boolean[- ]?blind|time[- ]?based)\b/i.test(h.text)) {
+      hasSqliValidation = true;
+    }
+    if (
+      cveLeads.size > 0 &&
+      (/\b(?:cve-\d{4}-\d{4,}|advisory|backport|sandbox|lab|patch)\b/i.test(h.text) ||
+        [...cveLeads].some((id) => h.text.toUpperCase().includes(id)))
+    ) {
+      hasPostCveFollowUp = true;
+    }
+  }
+
+  const detectedTechnologies = [...detectedTechMap.values()].filter((label) => {
+    const base = label.split(/\s+/)[0]?.toLowerCase() ?? "";
+    for (const q of queriedTechs) {
+      if (q === base || q.includes(base) || base.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const unverifiedCveLeads = hasPostCveFollowUp ? [] : [...cveLeads];
+
+  const hasBusinessLogicHyp = opts.hypotheses.some(
+    (h) =>
+      PAYMENT_TEST_HYP_RE.test(h.text) &&
+      (h.state === "testing" || h.state === "confirmed" || h.state === "refuted"),
+  );
+  const hasPaymentSurface =
+    paymentSamples.size > 0 &&
+    !hasBusinessLogicHyp &&
+    !(skillsLoaded.has("harness-business-logic") && hasPaymentMutationProbe);
+
+  const missingInputValidationClasses: string[] = [];
+  if (hasParameterizedSurface) {
+    if (!hasXssValidation) {
+      missingInputValidationClasses.push(
+        "XSS / reflection & DOM context (harness-xss, dalfox)",
+      );
+    }
+    if (!hasSqliValidation) {
+      missingInputValidationClasses.push(
+        "SQLi / NoSQLi differential (harness-sqli, sqlmap)",
+      );
+    }
+  }
+
+  const hasApexScope =
+    hasDomainEntity ||
+    subdomainSources.size > 0 ||
+    (opts.missionBoundaries ?? []).some((b) =>
+      /\*\.[a-z0-9.-]+\.[a-z]{2,}/i.test(String(b ?? "")),
+    );
 
   const INVALID_FINDING_STATUSES = new Set([
     "disproven",
@@ -2540,7 +3055,7 @@ export function assembleInvestigation(opts: {
     stagnation,
     coverage: opts.coverage,
     completedWithEvidence,
-    observationCount: opts.observations.length,
+    observationCount: Math.max(opts.observations.length, signalObs.length),
     toolsUsed: [...toolSet],
     recentTools,
     ...(subtaskLabels.length ? { subtaskLabels } : {}),
@@ -2551,6 +3066,24 @@ export function assembleInvestigation(opts: {
     ...(opts.availableMcpServers?.length
       ? { availableMcpServers: opts.availableMcpServers }
       : {}),
+    ...(detectedTechnologies.length ? { detectedTechnologies } : {}),
+    ...(unverifiedCveLeads.length ? { unverifiedCveLeads } : {}),
+    ...(hasPaymentSurface
+      ? {
+          hasPaymentSurface: true,
+          paymentSurfaceSamples: [...paymentSamples],
+        }
+      : {}),
+    ...(hasParameterizedSurface ? { hasParameterizedSurface: true } : {}),
+    ...(missingInputValidationClasses.length
+      ? { missingInputValidationClasses }
+      : {}),
+    ...(hasApexScope ? { hasApexScope: true } : {}),
+    ...(subdomainSources.size
+      ? { subdomainSourcesUsed: [...subdomainSources] }
+      : {}),
+    ...(resolvedHostCount > 0 ? { resolvedHostCount } : {}),
+    ...(probedHostCount > 0 ? { probedHostCount } : {}),
     consecutiveExploitFailures,
   };
 }
