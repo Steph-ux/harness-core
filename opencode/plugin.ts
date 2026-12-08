@@ -235,9 +235,32 @@ function succeeded(event: any): boolean {
     if (typeof output.exit === "number" && output.exit !== 0) return false;
   }
   if (metadata.exit === 0) return true;
-  if (["shell", "bash", "cyber_process"].includes(String(event.tool ?? "").toLowerCase())) {
+  if (
+    ["shell", "bash", "cyber_process"].includes(
+      String(event.tool ?? "").toLowerCase(),
+    )
+  ) {
     const match = /Exited with code (\d+)/.exec(outputText(event.result));
     if (match && Number(match[1]) !== 0) return false;
+  }
+  if (String(event.tool ?? "").toLowerCase() === "execute") {
+    const trimmed = outputText(event.result).trimStart();
+    if (!trimmed.startsWith("Logs:")) {
+      const head = trimmed.slice(0, 600);
+      if (
+        /^(?:(?:Syntax|Reference|Type|Range|URI|Eval)?Error):\s.+\r?\n\s+at\s+<program>:/m.test(
+          head,
+        ) ||
+        /^(?:SyntaxError|ReferenceError|TypeError|RangeError|URIError|EvalError):\s[^\r\n]+(?:\r?\n|$)/.test(
+          trimmed.slice(0, 400),
+        ) ||
+        /^Error:\s+The program is waiting on a promise that can never settle\b/.test(
+          trimmed.slice(0, 400),
+        )
+      ) {
+        return false;
+      }
+    }
   }
   return true;
 }
@@ -2180,6 +2203,10 @@ export default {
               type: "string",
               description: "For search: the technology name (e.g. 'Apache', 'OpenSSH', 'WordPress').",
             },
+            query: {
+              type: "string",
+              description: "Alias for technology when action=search.",
+            },
             filterLocalOnly: {
               type: "boolean",
               description: "For search: omit local_only (AV:L/AV:P/kernel-local) CVEs.",
@@ -2251,10 +2278,13 @@ export default {
             return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString("utf8");
           };
           if (input.action === "search") {
-            const tech =
-              typeof input.technology === "string"
-                ? input.technology.trim()
-                : "";
+            const rawTech =
+              typeof input.technology === "string" && input.technology.trim()
+                ? input.technology
+                : typeof input.query === "string"
+                  ? input.query
+                  : "";
+            const tech = rawTech.trim();
             if (!tech || tech.length > 200)
               throw new Error(
                 "search requires a technology name (max 200 chars)",
@@ -3487,7 +3517,7 @@ export default {
               type: "array",
               items: { type: "string" },
               description:
-                "The executable and its arguments. Shell syntax is intentionally not accepted.",
+                "The executable and its arguments. Shell syntax and NUL/newline characters are not accepted: write multi-line scripts to a file under pocs/ or /tmp and execute that file instead of inline bash -c strings.",
             },
             timeout: {
               type: "number",
@@ -3506,7 +3536,7 @@ export default {
             waitMs: {
               type: "number",
               description:
-                "Optional bounded wait in milliseconds (0..30000, default 0) for action read to poll until the process reaches a terminal state before verifying its trace. Use instead of timers/sleep inside execute.",
+                "Optional bounded wait in milliseconds (0..30000, default 0) for action read to poll until the process finishes. Pass waitMs=15000..30000 directly on cyber_process read instead of shell sleep loops.",
             },
           },
           required: ["action"],

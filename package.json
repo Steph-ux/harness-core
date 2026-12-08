@@ -37,6 +37,7 @@
     "check": "tsc --noEmit && node scripts/check-neutrality.cjs && node scripts/check-skills.cjs",
     "test:report": "node scripts/run-python.cjs test/report-pipeline.py --render",
     "verify": "npm run check && npm test && node scripts/run-python.cjs test/report-pipeline.py",
+    "telemetry": "node scripts/audit-telemetry.cjs",
     "prune": "node scripts/prune.cjs"
   },
   "license": "MIT",

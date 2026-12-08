@@ -98,6 +98,13 @@ Keep the provider's settlement id separate from the application's order id.
 A monetary discrepancy is not automatically a loss: show which actor benefits.
 Preserve test objects until the mission's restitution and cleanup gates permit removal.
 
+### High-Impact Abuse & Concurrency Chains
+
+Beyond price/quantity edits, systematically probe the application's core trust boundaries:
+- **Quota, credit, trial & coupon bypass**: test X-Forwarded-For/IP rotation, disposable invite/guest flows accessing paid tiers, negative/zero/float quantities, and coupon reuse across concurrent orders.
+- **Multi-step workflow skip & rollback**: jump directly to finalization/export/confirmation endpoints without payment/verification steps, or replay old workflow tokens after cancellation.
+- **Tenant isolation & parallel TOCTOU**: send 10 concurrent bounded requests via a `pocs/` Python/async script on balance/credit/redeem endpoints, always paired with a serial single-request negative control and an independent final `GET` read of persisted state.
+
 ### Finding packet
 
 Record the invariant, actor, object id and exact changed field.

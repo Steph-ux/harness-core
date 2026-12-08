@@ -2,7 +2,7 @@
 const fs = require("node:fs"),
   os = require("node:os"),
   path = require("node:path"),
-  { spawn } = require("node:child_process");
+  { spawn, execFileSync } = require("node:child_process");
 const { makeContext, loadPlugin, unloadPlugins } = require("./opencode-fixture.cjs");
 module.exports = async ({ assert, jiti, modules, skip }) => {
   const root = path.resolve(__dirname, ".."),
@@ -261,6 +261,20 @@ module.exports = async ({ assert, jiti, modules, skip }) => {
       verifiedOutcome(registry.get(scope, background.id)).status,
       "failed",
     );
+
+    // Regression: read-only telemetry script runs cleanly on an isolated state dir and emits valid JSON schema.
+    const telemetryOut = execFileSync(
+      process.execPath,
+      [path.join(root, "scripts", "audit-telemetry.cjs"), "--json", "--days", "7", "--state", state],
+      { encoding: "utf8" },
+    );
+    const telemetry = JSON.parse(telemetryOut);
+    assert.ok(telemetry && telemetry.missions && Array.isArray(telemetry.missions.recent));
+    assert.ok(telemetry.tools && typeof telemetry.tools.executeUnhandledErrors === "number");
+    assert.ok(telemetry.mcpAndCli && telemetry.mcpAndCli.mcpCounts && Array.isArray(telemetry.mcpAndCli.cliUnused));
+    assert.ok(telemetry.skills && typeof telemetry.skills.catalogueTotal === "number");
+    assert.ok(telemetry.tasks && Array.isArray(telemetry.tasks.allPendingMissions));
+    assert.ok(telemetry.topErrors && Array.isArray(telemetry.topErrors.capture));
   } finally {
     unload();
     store.close();

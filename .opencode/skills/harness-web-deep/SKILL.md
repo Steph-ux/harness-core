@@ -74,6 +74,14 @@ OOB listener is its own observation (`tools.burpsuite.collaborator_generate_payl
 - **Framework routing / middleware**: verify protected Next.js / RSC / Server Actions routes reject direct calls without valid session cookies or internal middleware bypass headers (negative control: clean unauthenticated request returns `401`/`403`/`307`).
 - **CSPT & File Inclusion**: verify client-side path traversal segments stay normalized, and check `php://filter` / wrapper restrictions on approved file-inclusion sinks alongside an inert filename control.
 
+### High-Impact Escalation & Specialized Tool Playbook
+
+Do not stop at `low`/`informational` surface misconfigurations (`CORS` without sensitive state, missing headers, verbose errors). Test whether each lead chains into account takeover, unauthorized write, tenant leak, or RCE:
+- **CORS / XSS / Prototype Pollution**: prove authenticated token/data exfiltration or privileged state change (using `tools.playwright.*` or two test sessions), or hand off reflected parameters to `dalfox`.
+- **SSRF / Blind XXE / Deser**: generate an out-of-band canary via `tools.burpsuite.collaborator_generate_payload` (or `interactsh-client`) and correlate request ID + callback timestamp before promoting.
+- **SQLi / Injection**: switch to `sqlmap` (bounded `--batch --current-user --banner`) after a confirmed differential true/false probe, or replay mutations via `tools.burpsuite.repeater_send_request` / `tools.burpsuite.intruder_start_attack`.
+- **Quota / Race / Logic**: send synchronized parallel requests via a PoC script under `pocs/` and verify persisted double-credit or limit bypass against a clean serial control.
+
 ### WAF
 
 A block page is data. Record status, body hash, duration. Do not rotate five payloads in one observation. One encoding mutation per attempt (HTML entity, double URL, uncommon tag) then stop or open `harness-headers`. File-upload, websocket and cache-poison claims belong in their dedicated skills when that is the finding.

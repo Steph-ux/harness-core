@@ -87,6 +87,13 @@ cyber_process argv=["curl","-sS","-D","-","-H","Authorization: Bearer <A>","-X",
 
 Public catalogs and cache hits are not IDOR. Untested reference types stay `not-tested`.
 
+### Multi-Vector Object Reference & Escalation Matrix
+
+Do not stop after checking a single `GET /users/<id>` route; escalate any candidate reference leak into its highest demonstrable impact:
+- **Cross-location IDOR**: test numeric IDs, UUIDs leaked in API responses/JS, indirect keys (filename, email, invite token, export job ID), GraphQL node IDs, and pagination/export cursors via `tools.burpsuite.repeater_send_request` with Account A vs Account B.
+- **Write-IDOR → Account Takeover / PrivEsc**: test whether A can mutate B's email, password reset target, webhook URL, API key, or tenant role, verifying persistence with an independent B `GET` (and immediately restoring test state).
+- **Bulk/archive bypass**: check batch endpoints (`/users/batch`, CSV/PDF exports) where single-object `GET` enforces ownership but list/export resolvers omit per-item authorization.
+
 ### Stop
 
 Enumerating real customer ids, skipping the missing-id control.

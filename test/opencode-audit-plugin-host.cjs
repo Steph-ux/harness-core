@@ -1191,6 +1191,40 @@ module.exports = async ({ assert, jiti, skip }) => {
     );
     void valIdx;
 
+    // execute sandbox unhandled errors mark observation success=false; logged output stays success=true
+    const afterHook = fixture.hooks.get("execute.after");
+    const errCases = [
+      ["call-exec-ref", "ReferenceError: Unknown identifier 'globalThis'.\n    at <program>:1:1\n"],
+      ["call-exec-syn", "SyntaxError: Unexpected token. Code must be plain JavaScript written as a program body.\n    at <program>:3:12\n"],
+      ["call-exec-argv", "Error: argv must contain 1..256 valid command arguments\n    at <program>:2:5\n"],
+      ["call-exec-dangle", "Error: The program is waiting on a promise that can never settle: nothing else is running"],
+    ];
+    for (const [cid, outText] of errCases) {
+      await afterHook({
+        tool: "execute",
+        sessionID: "ses_b1",
+        id: cid,
+        input: { code: "bad()" },
+        status: "completed",
+        result: { output: outText },
+      });
+      const rec = knowledge.evidence(scopeB, [observationId("ses_b1", cid)])[0];
+      assert.equal(rec.success, false, `execute error (${cid}) is recorded with success=false`);
+    }
+    await afterHook({
+      tool: "execute",
+      sessionID: "ses_b1",
+      id: "call-exec-logged-ok",
+      input: { code: 'console.log("Error: simulated target 500")' },
+      status: "completed",
+      result: { output: "Logs:\nError: simulated target 500\n    at <program>:1:1\n" },
+    });
+    assert.equal(
+      knowledge.evidence(scopeB, [observationId("ses_b1", "call-exec-logged-ok")])[0].success,
+      true,
+      "execute stdout under Logs: keeps success=true even if target response text starts with Error:",
+    );
+
     // unused variable check silence
     assert.ok(toolRegistry);
     assert.ok(mGate);

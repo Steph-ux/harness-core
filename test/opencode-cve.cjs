@@ -952,6 +952,20 @@ module.exports = async ({ assert, jiti }) => {
         /technology/,
         "search with an empty technology name is refused",
       );
+      const prevSearchFetch = globalThis.fetch;
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 });
+      try {
+        const aliasSearch = JSON.parse(
+          (await tool.execute({ action: "search", query: "nginx" }, context)).content,
+        );
+        assert.ok(
+          Array.isArray(aliasSearch.results),
+          "cyber_cve action=search accepts query as alias for technology",
+        );
+      } finally {
+        globalThis.fetch = prevSearchFetch;
+      }
 
       // Distro banner version stripping (8.9p1-3ubuntu0.6 == 8.9p1), CPE product filtering, and partial EPSS scores.
       const { compareVersions, multiSourceLookup: cveLookup } = jiti(

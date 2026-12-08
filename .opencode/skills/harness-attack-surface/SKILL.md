@@ -66,8 +66,10 @@ cyber_process argv=["trivy","fs","<evidence-dir>","--format","json","--output","
 ```
 High-value non-HTTP/CMS exposure follow-up (one bounded read + negative control, never blind spray): Redis/MongoDB/Elasticsearch/Docker/Kubelet/etcd (verify unauthenticated vs authenticated twin), Jenkins/Spring Boot Actuator (`/actuator/env`, `/heapdump` denied vs `/health`), AEM Dispatcher/QueryBuilder, WordPress (`wpscan --url <url> --enumerate vp,vt,u`), NFS/SNMP (`rpcinfo`, `snmpwalk`), and RDP (`ardpscan`). Every hit is a candidate. Needs `harness-vuln-triage` / `harness-secret-scan` / `harness-source-deep` before a finding.
 
-### G — Ledger
-One observation per tool + one per parsed list. `cyber_source` ingest `candidates.txt`, `dnsx.json`, `httpx.json`, `endpoints.json`, `taint-inventory.json`. Ledger assets = only in-scope names/URLs/endpoints with observation ids. `cyber_capture` for any visual proof (e.g. `httpx` tech stack page).
+### G — Ledger & Active MCP Handoff
+One observation per tool + one per parsed list. Upsert **every** confirmed live domain, host, IP, URL, service, and technology into `cyber_entity` (`action="upsert"` with `observationIds`) so downstream `cyber_tasks action="assets"` and CherryTree inventories stay complete.
+When active MCPs are present in the session, run `tools.maltego.osint_domain_to_dns` / `tools.maltego.osint_run_pipeline` on the apex domain and seed `tools.burpsuite.scope_set` / `tools.burpsuite.spider_start_crawl` alongside `katana`, `ffuf`/`feroxbuster`, `arjun`, `nuclei`, `gitleaks`, and `trivy` rather than relying on manual `curl` loops.
+`cyber_source` ingest `candidates.txt`, `dnsx.json`, `httpx.json`, `endpoints.json`, `taint-inventory.json`. Ledger assets = only in-scope names/URLs/endpoints with observation ids. `cyber_capture` for any visual proof (e.g. `httpx` tech stack page).
 
 ### Correlation and gap logic
 

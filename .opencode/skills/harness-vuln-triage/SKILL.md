@@ -98,6 +98,14 @@ For caches, compare authoritative state rather than a stale browser view.
 For asynchronous effects, bind callback id, event time and originating request.
 Do not equate one failed transport with application rejection.
 
+### Anti-False-Positive Pre-Finding Checklist
+
+Before calling `cyber_finding action="create"` (especially for `medium`/`high`/`critical`), confirm every item below so claims are not later `disproven` during independent verification:
+1. **Exploited effect, not surface signal**: a missing security header, permissive `CORS` on public data, verbose `4xx`/`5xx`, or scanner template alone is at most `informational`/`candidate` unless a concrete unauthorized read/write/ATO/RCE is demonstrated.
+2. **Real output delta**: the reproduction observation and negative-control observation show distinct server behavior (`contains` matches an actual data/state delta in the body, never just `200`).
+3. **Executable PoC + capture ready**: exploit findings cite a standalone reproducible script executed from `pocs/` plus an isolated visual capture (`cyber_capture`).
+4. **Update `cyber_tasks`**: mark the covered branch `complete` (with observation id) or `block` (with reason) right after triaging.
+
 ### Finding packet
 
 Attach claim, original request, fresh reproduction, negative control and limitation.

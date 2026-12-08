@@ -64,6 +64,7 @@ A class not in the spec stays `not-tested`. Pagination, method override and dupl
 ### Evidence ids
 
 - **Burp MCP workflow**: correlate discovered OpenAPI/proxy routes via `tools.burpsuite.get_proxy_history`, replay auth/method-override/pagination boundary checks via `tools.burpsuite.repeater_send_request`, and verify unauthenticated `401`/`403` negative controls.
+- **Deep API discovery & multi-identity probes**: pair JS bundle extraction (`harness-source-deep`) with `kiterunner` / `ffuf` for shadow routes, `arjun` for hidden JSON/query parameters (`role`, `isAdmin`, `plan`, `credits`, `tenantId`, `ownerId`), `graphql-cop` on any GraphQL endpoint, and `jwt_tool` (`harness-jwt` / `harness-oauth2`) on bearer/session tokens before closing API coverage.
 Inventory, unauth, low-priv, optional BOLA/canary. Spec chunk as `cyber_source`. Untested route classes stay `not-tested`.
 
 ### Input canary

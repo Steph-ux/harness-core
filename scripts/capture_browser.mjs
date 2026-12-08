@@ -249,6 +249,7 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
       () => finish(new Error("CDP timeout")),
       timeoutMs,
     );
+    const readyDeadline = Date.now() + Math.min(Math.floor(timeoutMs * 0.6), 12000);
     const safeSend = (payload) => {
       if (settled || ws.readyState !== WebSocket.OPEN) return;
       try {
@@ -310,7 +311,7 @@ export function cdpScreenshot(wsUrl, timeoutMs = 15000, waitReady = false) {
           return;
         }
         const state = msg.result?.result?.value;
-        if (state === "complete") {
+        if (state === "complete" || Date.now() >= readyDeadline) {
           readyPollTimer = setTimeout(sendCapture, 150);
         } else {
           readyPollTimer = setTimeout(checkReady, 100);

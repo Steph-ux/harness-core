@@ -645,6 +645,40 @@ module.exports = async ({ assert, jiti, skip }) => {
       "shot refuses a browser window on the operator display",
     );
 
+    // cdpScreenshot waitReady captures cleanly after readyDeadline instead of throwing CDP timeout when readyState stays interactive
+    const { cdpScreenshot } = await import(path.join(CORE, "scripts", "capture_browser.mjs"));
+    const PrevWebSocket = globalThis.WebSocket;
+    let screenshotSent = false;
+    class MockCdpWebSocket {
+      static OPEN = 1;
+      constructor() {
+        this.readyState = 1;
+        setTimeout(() => this.onopen?.(), 5);
+      }
+      send(raw) {
+        const msg = JSON.parse(raw);
+        setTimeout(() => {
+          if (msg.method === "Runtime.evaluate") {
+            this.onmessage?.({ data: JSON.stringify({ id: msg.id, result: { result: { value: "interactive" } } }) });
+          } else if (msg.method === "Page.captureScreenshot") {
+            screenshotSent = true;
+            this.onmessage?.({ data: JSON.stringify({ id: msg.id, result: { data: "AQIDBA==" } }) });
+          }
+        }, 5);
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+    globalThis.WebSocket = MockCdpWebSocket;
+    try {
+      const b64 = await cdpScreenshot("ws://127.0.0.1:9222/devtools/page/1", 1500, true);
+      assert.equal(screenshotSent, true, "cdpScreenshot triggers capture after readyDeadline");
+      assert.equal(b64, "AQIDBA==", "cdpScreenshot returns PNG payload even on interactive-stalled page");
+    } finally {
+      globalThis.WebSocket = PrevWebSocket;
+    }
+
     const display = process.env.DISPLAY?.trim();
     if (!display) {
       console.log("  note: no DISPLAY; skipping live window display checks");
