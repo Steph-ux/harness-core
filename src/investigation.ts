@@ -875,8 +875,8 @@ export function directives(state: InvestigationState): Directive[] {
   if (
     state.hasApexScope &&
     inReconOrEnum &&
-    subSources.length > 0 &&
-    subSources.length < 4
+    subSources.length < 4 &&
+    (subSources.length > 0 || state.observationCount >= 6)
   ) {
     const allRecommendedSources = [
       "subfinder",
@@ -895,9 +895,13 @@ export function directives(state: InvestigationState): Directive[] {
       (state.resolvedHostCount ?? 0) >= 8 && !used.has("httpx")
         ? ` Also run httpx across all ${state.resolvedHostCount} resolved hosts.`
         : " Probe 100% of dnsx-resolved hosts with httpx (-tech-detect -tls-probe).";
+    const lead =
+      subSources.length === 0
+        ? "No passive/archive subdomain discovery sources recorded yet on an apex/wildcard scope."
+        : `Only ${subSources.length} subdomain discovery source(s) recorded (${subSources.join(", ")}).`;
     result.push({
       priority: state.observationCount >= 12 ? "mandatory" : "recommended",
-      text: `SUBDOMAIN COMPLETENESS: Only ${subSources.length} subdomain discovery source(s) recorded (${subSources.join(", ")}). Combine additional independent sources (${missingSources.slice(0, 5).join(", ")}) before closing discovery so live subdomains are not missed.${probeNote}`,
+      text: `SUBDOMAIN COMPLETENESS: ${lead} Combine additional independent sources (${missingSources.slice(0, 5).join(", ")}) before closing discovery so live subdomains are not missed.${probeNote}`,
     });
   }
 

@@ -1570,7 +1570,7 @@ export class PlatformStore {
         const observed = observations.find((o) => o.id === control.observationId);
         if (claimed && observed && claimed.output === observed.output)
           throw new Error(
-            "A negative control must observe a different output than the reproduction",
+            "A negative control must observe a different output than the reproduction (run reproduction and negative-control as two separate tool calls producing two distinct observationIds)",
           );
       }
     }
@@ -1828,7 +1828,7 @@ export class PlatformStore {
         const observed = proofs.find((o) => o.id === control.observationId);
         if (claimed && observed && claimed.output === observed.output)
           throw new Error(
-            "A negative control must observe a different output than the reproduction",
+            "A negative control must observe a different output than the reproduction (run reproduction and negative-control as two separate tool calls producing two distinct observationIds)",
           );
       }
     }

@@ -1506,7 +1506,6 @@ export default {
               }
               if (
                 invState.hasApexScope &&
-                (invState.subdomainSourcesUsed?.length ?? 0) > 0 &&
                 (invState.subdomainSourcesUsed?.length ?? 0) < 4
               ) {
                 surfaceSkills.push("harness-subdomain-enum");
@@ -1745,7 +1744,7 @@ export default {
                       // retrying the same session digest on every turn.
                       if (
                         failCount >= 3 ||
-                        /model.not.found|provider.*not.*configured|no model can serve|not available in your (?:country|region)|geo.?block|forbidden|unauthorized|permission denied|insufficient_quota|quota exceeded|billing/i.test(
+                        /model.not.found|provider.*not.*configured|no model can serve|not available in your (?:country|region)|geo.?block|forbidden|unauthorized|permission denied|insufficient_quota|quota exceeded|free usage limit|usage limit reached|rate[- ]?limit|too many requests|billing/i.test(
                           String(error),
                         )
                       ) {
@@ -2218,7 +2217,7 @@ export default {
       editor.add({
         name: "cyber_verification",
         description:
-          "Bind fresh reproduction and negative-control observations to the finding revision. Must be called from the SAME independent session (e.g. verification subagent) that produced the check observations, distinct from the initial finding evidence session. Provide separate observations with different outputs for reproduction vs negative-control, matching every declared finding.checks purpose and exact contains string.",
+          "Bind fresh reproduction and negative-control observations to the finding revision. Must be called from the SAME independent session (e.g. verification subagent) that produced the check observations, distinct from the initial finding evidence session. Run reproduction and negative-control as TWO SEPARATE tool calls producing two distinct observationIds with different outputs (never one combined script), and match every declared finding.checks purpose and exact contains string verbatim.",
         input: {
           type: "object",
           properties: {
@@ -3661,8 +3660,10 @@ export default {
             },
             waitMs: {
               type: "number",
+              minimum: 0,
+              maximum: 30000,
               description:
-                "Optional bounded wait in milliseconds (0..30000, default 0) for action read to poll until the process finishes. Pass waitMs=15000..30000 directly on cyber_process read instead of shell sleep loops.",
+                "Optional bounded wait in milliseconds (0..30000 max, default 0) for action read to poll until the process finishes. Pass waitMs=15000..30000 and call action=read again if still running (never pass >30000 or call setTimeout inside execute, which has no timer globals).",
             },
           },
           required: ["action"],
@@ -3761,7 +3762,9 @@ export default {
           const record = processes.get(scope, input.id);
           const waitMs = input.waitMs === undefined ? 0 : Number(input.waitMs);
           if (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > 30000)
-            throw new Error("Invalid waitMs (0..30000 milliseconds)");
+            throw new Error(
+              "Invalid waitMs (0..30000 milliseconds; call action=read again if still running — note execute sandbox has no setTimeout)",
+            );
           if (waitMs > 0) {
             const deadline = Date.now() + waitMs;
             while (Date.now() < deadline) {

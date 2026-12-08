@@ -1773,5 +1773,31 @@ module.exports = async ({ assert, jiti }) => {
     "MISSING TOOL directive clears once cyber_toolbox ensure installs the binary",
   );
 
+  // SUBDOMAIN COMPLETENESS triggers even when 0 subdomain sources ran on a wildcard/apex scope
+  const zeroSubObs = Array.from({ length: 12 }, (_, i) => ({
+    tool: "playwright_browser_evaluate",
+    hash: `zsub-${i}`,
+    success: true,
+    timestamp: new Date(nowMs - (15 - i) * 1000).toISOString(),
+    input: { function: "() => location.href" },
+    output: "https://www.example.test/app",
+  }));
+  const zeroSubState = assembleInvestigation({
+    observations: zeroSubObs,
+    tasks: [],
+    hypotheses: [],
+    missionBoundaries: ["*.example.test", "example.test"],
+    coverage: mkCov(),
+    nowMs,
+    missionOpenStage: "recon",
+  });
+  const zeroSubDir = directives(zeroSubState).find((d) =>
+    d.text.includes("SUBDOMAIN COMPLETENESS:"),
+  );
+  assert.ok(
+    zeroSubDir && zeroSubDir.priority === "mandatory",
+    "wildcard/apex mission with 0 subdomain sources still emits mandatory SUBDOMAIN COMPLETENESS",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

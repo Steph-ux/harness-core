@@ -29,6 +29,11 @@ class ReportContract(unittest.TestCase):
         for mutate in [lambda f:f.update(status='unverified'),lambda f:f.update(observations=[]),lambda f:f['cvss'].update(score=9.9)]:
             changed=copy.deepcopy(data);mutate(changed['findings'][0])
             with self.assertRaises(ValueError): REPORT.validate(changed)
+    def test_readable_and_locate(self):
+        self.assertEqual(REPORT.readable('{"id":"proc-1","trace":"HTTP/1.1 200 OK\\nbody"}'), 'HTTP/1.1 200 OK\nbody')
+        self.assertEqual(REPORT.readable('plain text output'), 'plain text output')
+        pages = ['Cover', 'Intro', 'Constats - Partie', 'un suite', 'Pre- prod audit']
+        self.assertEqual(REPORT.locate(pages, [(1, 'Constats - Partie un'), (1, 'Pre-prod audit')], 3), [3, 5])
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--render',action='store_true');parser.add_argument('--out',type=Path);args=parser.parse_args()
     result=unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(ReportContract))

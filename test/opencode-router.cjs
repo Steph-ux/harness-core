@@ -317,6 +317,24 @@ module.exports = async ({ assert, jiti }) => {
     enforcedSkillGroupsFor(verboseFinding, { ignoreLengthNoise: true }).some((g) => g.includes("harness-xss")),
     "enforcedSkillGroupsFor with ignoreLengthNoise catches single-trigger >800-char findings",
   );
+
+  // "reverse proxy" / "reverse geocoding" must NOT falsely enforce harness-ghidra,
+  // while "reverse engineering" / "Ghidra" still routes to binary / harness-ghidra.
+  assert.equal(
+    routeFor("Google Maps API key allows reverse geocoding and reverse proxy header forwarding").skills.includes("harness-ghidra"),
+    false,
+    "reverse proxy and reverse geocoding do not falsely trigger harness-ghidra",
+  );
+  assert.equal(
+    enforcedSkillGroupsFor("API key exposed with reverse geocoding behind nginx reverse-proxy", { ignoreLengthNoise: true })
+      .some((g) => g.includes("harness-ghidra")),
+    false,
+    "web reverse-proxy/geocoding finding does not enforce harness-ghidra",
+  );
+  assert.ok(
+    routeFor("Reverse engineering an ELF binary firmware image").skills.includes("harness-ghidra"),
+    "reverse engineering ELF binary still routes to harness-ghidra",
+  );
   } finally {
     await unloadPlugins();
     for (const [key, val] of Object.entries(savedEnv)) {

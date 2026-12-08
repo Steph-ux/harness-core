@@ -242,8 +242,12 @@ def setup_docx(doc):
         style.paragraph_format.space_after = Pt(after)
         style.paragraph_format.keep_with_next = True
     code = doc.styles.add_style('CodeBlock', 1)
-    set_style_font(code, 'Consolas', 8.5, color=DARK)
+    # Consolas is absent on Linux: the DejaVu Sans Mono fallback is wider and
+    # long JSON traces overflowed the right margin, so reduce the size and keep
+    # a right indent inside the printable area.
+    set_style_font(code, 'Consolas', 7.5, color=DARK)
     code.paragraph_format.left_indent = Cm(0.3)
+    code.paragraph_format.right_indent = Cm(0.5)
     code.paragraph_format.space_before = Pt(4)
     code.paragraph_format.space_after = Pt(8)
     code.paragraph_format.line_spacing = 1.05
@@ -427,7 +431,15 @@ def add_bullets(doc, items):
 def add_code(doc, text):
     paragraph = doc.add_paragraph(style='CodeBlock')
     shade(paragraph._p.get_or_add_pPr(), 'F7F7F7')
-    for index, line in enumerate(str(text).strip('\n').split('\n')):
+    # Long single-token JSON traces are not reliably wrapped by LibreOffice and
+    # run past the right margin; wrap them here before writing the runs.
+    lines = []
+    for line in str(text).strip('\n').split('\n'):
+        while len(line) > 100:
+            lines.append(line[:100])
+            line = line[100:]
+        lines.append(line)
+    for index, line in enumerate(lines):
         if index:
             paragraph.add_run().add_break()
         paragraph.add_run(line)
@@ -502,22 +514,51 @@ def render_body(doc, data, headings):
         add_heading(doc, 'Reproduction', 2)
         add_numbered(doc, f['steps'])
         add_heading(doc, 'Résultats et contrôles', 2)
+        groups = []
         for check in f.get('checks', []):
             obs = next(o for o in f['observations'] if o['id'] == check['observationId'])
+            group = next((g for g in groups
+                          if g['purpose'] == check['purpose'] and g['obs']['id'] == obs['id']), None)
+            if group is None:
+                group = {'purpose': check['purpose'], 'obs': obs, 'needles': []}
+                groups.append(group)
+            if check['contains'] not in group['needles']:
+                group['needles'].append(check['contains'])
+        for group in groups:
+            obs = group['obs']
             label = {'reproduction': 'Reproduction',
                      'negative-control': 'Contrôle négatif',
-                     'positive-control': 'Contrôle positif'}[check['purpose']]
+                     'positive-control': 'Contrôle positif'}[group['purpose']]
             doc.add_paragraph(f"{label} · {obs['timestamp']} · {obs['tool']}")
             observed = obs.get('input') or {}
             command = observed.get('command') or observed.get('argv')
             if command:
                 rendered = command if isinstance(command, str) else json.dumps(command, ensure_ascii=False)
                 doc.add_paragraph('Commande observée : ' + rendered[:1800])
-            start = max(0, obs['output'].find(check['contains']) - 400)
-            excerpt = obs['output'][start:start + 1800]
-            if start or start + 1800 < len(obs['output']):
-                doc.add_paragraph('Extrait de la sortie enregistrée')
-            add_code(doc, excerpt)
+            recorded = readable(obs['output'])
+            if len(recorded) <= 1800:
+                add_code(doc, recorded)
+                continue
+            spans = []
+            for needle in group['needles']:
+                pos = recorded.find(needle)
+                if pos < 0:
+                    continue
+                spans.append([max(0, pos - 200), min(len(recorded), pos + len(needle) + 400)])
+            spans.sort()
+            merged = []
+            for start, end in spans:
+                if merged and start <= merged[-1][1] + 120:
+                    merged[-1][1] = max(merged[-1][1], end)
+                else:
+                    merged.append([start, end])
+            if not merged:
+                continue
+            doc.add_paragraph('Extrait de la sortie enregistrée')
+            for index, (start, end) in enumerate(merged):
+                if index:
+                    doc.add_paragraph('…')
+                add_code(doc, recorded[start:end])
         for artifact in f.get('artifacts', []):
             if artifact['kind'] == 'capture':
                 doc.add_picture(artifact['path'], width=Cm(15.5))
@@ -532,7 +573,6 @@ def render_body(doc, data, headings):
         doc.add_paragraph(f['closure'])
 
     headings.append((1, 'Restitution et nettoyage'))
-    doc.add_page_break()
     add_heading(doc, 'Restitution et nettoyage', 1)
     doc.add_paragraph('Le nettoyage des comptes et objets de test intervient uniquement après restitution. '
                       'Son exécution et la vérification de son résultat font l’objet d’un suivi distinct, selon le mandat.')
@@ -612,12 +652,50 @@ def measure(pdf):
     return reader, texts
 
 
+def readable(raw):
+    """Unwrap the JSON envelope of a recorded command.
+
+    A cyber_process observation stores its result as JSON with a `trace`
+    field; printing that envelope puts harness metadata and escaped newlines
+    in front of the client instead of the command output.
+    """
+    if raw.lstrip().startswith('{'):
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return raw
+        if isinstance(data, dict):
+            for key in ('trace', 'stdout', 'output'):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
+    return raw
+
+
 def locate(texts, headings, start):
-    """Page of each heading, in order, searched from page `start` (1-based)."""
+    """Page of each heading, in order, searched from page `start` (1-based).
+
+    A heading can straddle a page break or be hyphenated by the renderer, so
+    the search runs over the pages joined together, tolerates a space after a
+    hyphen, and maps the match offset back to its page.
+    """
     pages, cursor = [], start - 1
     for _, title in headings:
         needle = ' '.join(title.split())[:60]
-        found = next((index for index in range(cursor, len(texts)) if needle in texts[index]), None)
+        pattern = re.compile(re.escape(needle).replace(r'\-', r'-\s*'))
+        found = None
+        for index in range(cursor, len(texts)):
+            segment = texts[cursor:index + 1]
+            match = pattern.search(' '.join(segment))
+            if match:
+                position = 0
+                for offset, page in enumerate(segment):
+                    end = position + len(page)
+                    if match.start() <= end:
+                        found = cursor + offset
+                        break
+                    position = end + 1
+                break
         if found is None:
             raise ValueError(f'Heading not found in the rendered report: {title}')
         pages.append(found + 1)
