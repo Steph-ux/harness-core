@@ -1188,6 +1188,8 @@ export default {
         let missionEntityCount: number | undefined;
         let boundedMissionObs: any[] = [];
         let missionEntities: { type: string; key: string; label?: string }[] = [];
+        const historicalTools = new Set<string>();
+        const historicalCveInputs: string[] = [];
         try {
           const allowedObsIds = new Set<string>();
           for (const f of allMissionFindings) {
@@ -1200,6 +1202,9 @@ export default {
               if (typeof eid === "string") allowedObsIds.add(eid);
             }
           }
+          const cutoffIso = Number.isFinite(missionCutoff)
+            ? new Date(missionCutoff).toISOString()
+            : undefined;
           const missionObsList: any[] = [];
           for (const sid of allowedSessionSet) {
             try {
@@ -1210,6 +1215,15 @@ export default {
               }
             } catch {
               /* Session may have no recorded observations yet. */
+            }
+            try {
+              const summary = knowledge.sessionToolSummary(sid, scope, cutoffIso);
+              for (const t of summary.tools) historicalTools.add(t);
+              for (const ci of summary.cveInputs) {
+                if (historicalCveInputs.length < 200) historicalCveInputs.push(ci);
+              }
+            } catch {
+              /* Historical summary is advisory; do not block context build. */
             }
           }
           if (missionObsList.length > 1) {
@@ -1284,6 +1298,8 @@ export default {
             ...(Array.isArray(mission?.boundaries) && mission.boundaries.length
               ? { missionBoundaries: mission.boundaries }
               : {}),
+            ...(historicalTools.size ? { historicalTools: [...historicalTools] } : {}),
+            ...(historicalCveInputs.length ? { historicalCveInputs } : {}),
             coverage,
             nowMs: invNowMs,
             entityCount: missionEntityCount,

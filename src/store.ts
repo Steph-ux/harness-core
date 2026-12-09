@@ -424,6 +424,87 @@ export class KnowledgeStore implements StorePort {
       .map((row) => this.observation(row));
   }
   /**
+   * Compact full-session tool & CVE input summary so investigation directives
+   * keep memory of earlier recon/CVE/binary tools beyond a 200-row sliding window.
+   */
+  sessionToolSummary(
+    sessionId: string,
+    scope: string,
+    sinceTimestamp?: string,
+  ): { tools: string[]; cveInputs: string[] } {
+    this.session(sessionId, scope);
+    const hasSince =
+      typeof sinceTimestamp === "string" && sinceTimestamp.trim().length > 0;
+    const since = hasSince ? sinceTimestamp.trim() : "";
+
+    const distinctTools = (
+      hasSince
+        ? this.db
+            .prepare(
+              "SELECT DISTINCT tool FROM observations WHERE session_id=? AND scope=? AND timestamp >= ?",
+            )
+            .all(sessionId, scope, since)
+        : this.db
+            .prepare(
+              "SELECT DISTINCT tool FROM observations WHERE session_id=? AND scope=?",
+            )
+            .all(sessionId, scope)
+    ) as { tool: string }[];
+
+    const tools = new Set<string>();
+    for (const row of distinctTools) {
+      if (typeof row.tool === "string" && row.tool.trim()) {
+        tools.add(row.tool.trim());
+      }
+    }
+
+    const cveRows = (
+      hasSince
+        ? this.db
+            .prepare(
+              "SELECT input FROM observations WHERE session_id=? AND scope=? AND tool='cyber_cve' AND timestamp >= ? ORDER BY rowid DESC LIMIT 200",
+            )
+            .all(sessionId, scope, since)
+        : this.db
+            .prepare(
+              "SELECT input FROM observations WHERE session_id=? AND scope=? AND tool='cyber_cve' ORDER BY rowid DESC LIMIT 200",
+            )
+            .all(sessionId, scope)
+    ) as { input: string | null }[];
+
+    const cveInputs: string[] = [];
+    for (const row of cveRows) {
+      if (typeof row.input === "string" && row.input.trim()) {
+        cveInputs.push(row.input.trim());
+      }
+    }
+
+    const execRows = (
+      hasSince
+        ? this.db
+            .prepare(
+              "SELECT substr(input, 1, 300) AS input, substr(output, 1, 260) AS output FROM observations WHERE session_id=? AND scope=? AND tool IN ('cyber_process','shell','bash','execute') AND success=1 AND timestamp >= ? AND (input LIKE '%subfinder%' OR input LIKE '%amass%' OR input LIKE '%bbot%' OR input LIKE '%assetfinder%' OR input LIKE '%gau%' OR input LIKE '%waymore%' OR input LIKE '%tlsx%' OR input LIKE '%httpx%' OR input LIKE '%ffuf%' OR input LIKE '%nuclei%' OR input LIKE '%katana%' OR input LIKE '%sqlmap%' OR input LIKE '%dalfox%' OR input LIKE '%arjun%' OR input LIKE '%nmap%' OR input LIKE '%whatweb%' OR input LIKE '%jwt_tool%' OR input LIKE '%objdump%' OR input LIKE '%readelf%' OR input LIKE '%unsquashfs%' OR input LIKE '%qemu%' OR input LIKE '%gdb%' OR input LIKE '%radare2%' OR input LIKE '%binwalk%' OR output LIKE '%subfinder%' OR output LIKE '%ffuf%' OR output LIKE '%nuclei%' OR output LIKE '%httpx%' OR output LIKE '%nmap%' OR output LIKE '%objdump%' OR output LIKE '%readelf%' OR output LIKE '%unsquashfs%' OR output LIKE '%qemu%') ORDER BY rowid DESC LIMIT 100",
+            )
+            .all(sessionId, scope, since)
+        : this.db
+            .prepare(
+              "SELECT substr(input, 1, 300) AS input, substr(output, 1, 260) AS output FROM observations WHERE session_id=? AND scope=? AND tool IN ('cyber_process','shell','bash','execute') AND success=1 AND (input LIKE '%subfinder%' OR input LIKE '%amass%' OR input LIKE '%bbot%' OR input LIKE '%assetfinder%' OR input LIKE '%gau%' OR input LIKE '%waymore%' OR input LIKE '%tlsx%' OR input LIKE '%httpx%' OR input LIKE '%ffuf%' OR input LIKE '%nuclei%' OR input LIKE '%katana%' OR input LIKE '%sqlmap%' OR input LIKE '%dalfox%' OR input LIKE '%arjun%' OR input LIKE '%nmap%' OR input LIKE '%whatweb%' OR input LIKE '%jwt_tool%' OR input LIKE '%objdump%' OR input LIKE '%readelf%' OR input LIKE '%unsquashfs%' OR input LIKE '%qemu%' OR input LIKE '%gdb%' OR input LIKE '%radare2%' OR input LIKE '%binwalk%' OR output LIKE '%subfinder%' OR output LIKE '%ffuf%' OR output LIKE '%nuclei%' OR output LIKE '%httpx%' OR output LIKE '%nmap%' OR output LIKE '%objdump%' OR output LIKE '%readelf%' OR output LIKE '%unsquashfs%' OR output LIKE '%qemu%') ORDER BY rowid DESC LIMIT 100",
+            )
+            .all(sessionId, scope)
+    ) as { input: string | null; output: string | null }[];
+
+    const KNOWN_HIST_TOOL_RE =
+      /\b(subfinder|amass|bbot|assetfinder|gau|waymore|tlsx|httpx|ffuf|nuclei|katana|sqlmap|dalfox|arjun|nmap|whatweb|jwt_tool|objdump|readelf|unsquashfs|qemu(?:-[a-z0-9_]+)?|gdb|radare2|binwalk)\b/gi;
+    for (const row of execRows) {
+      const combined = `${row.input ?? ""}\n${row.output ?? ""}`;
+      for (const m of combined.matchAll(KNOWN_HIST_TOOL_RE)) {
+        tools.add(m[1].toLowerCase());
+      }
+    }
+
+    return { tools: [...tools], cveInputs };
+  }
+  /**
    * The sessions of a scope.
    *
    * A host that starts after a session ended still has to find it, to extract

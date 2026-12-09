@@ -1949,5 +1949,219 @@ module.exports = async ({ assert, jiti }) => {
     "unwhitelisted typed technology entities trigger mandatory CVE CHECK",
   );
 
+  // Distinct execute scripts and distinct cyber_process commands produce 0 tool-loop stagnation signals
+  const binaryCmds = ["sfdisk", "losetup", "unsquashfs", "objdump", "readelf"];
+  const variedExecObs = [];
+  for (let i = 0; i < 5; i++) {
+    variedExecObs.push({
+      tool: "execute",
+      hash: `ex-${i}`,
+      success: true,
+      timestamp: new Date(nowMs - (12 - i * 2) * 1000).toISOString(),
+      input: { code: `const cmd = "${binaryCmds[i]} /tmp/sample-${i}"; return tools.cyber_process({action:"run", argv:["bash","-c",cmd]});` },
+      output: `trace-${i}`,
+    });
+    variedExecObs.push({
+      tool: "cyber_process",
+      hash: `cp-${i}`,
+      success: true,
+      timestamp: new Date(nowMs - (11 - i * 2) * 1000).toISOString(),
+      input: { action: "read", id: `proc-var-${i}` },
+      output: JSON.stringify({ id: `proc-var-${i}`, command: `${binaryCmds[i]} /tmp/sample-${i}`, trace: `ok-${i}` }),
+    });
+  }
+  const variedExecState = assembleInvestigation({
+    observations: variedExecObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.equal(
+    variedExecState.stagnation.some((s) => s.kind === "tool-loop"),
+    false,
+    "5 distinct execute scripts and 5 distinct cyber_process commands emit 0 tool-loop signals",
+  );
+  const repeatedExecCalls = Array.from({ length: 5 }, (_, i) => ({
+    tool: "execute",
+    outputHash: `rex-${i}`,
+    success: true,
+    timestamp: ts,
+    input: { code: 'return tools.curl({ url: "http://127.0.0.1/" });' },
+  }));
+  assert.equal(
+    detectStagnation(repeatedExecCalls, 2, 0, Date.parse(ts)).find((s) => s.kind === "tool-loop")?.severity,
+    "critical",
+    "5 identical execute scripts still trigger critical tool-loop",
+  );
+
+  // Binary / firmware session does NOT receive web-only DEEP COVERAGE / INPUT VALIDATION web directives
+  const binarySessionObs = Array.from({ length: 16 }, (_, i) => ({
+    tool: i < 4 ? "cyber_process" : "curl",
+    hash: `bin-${i}`,
+    success: true,
+    timestamp: new Date(nowMs - (20 - i) * 1000).toISOString(),
+    input:
+      i < 4
+        ? { action: "read", id: `proc-bin-${i}` }
+        : { url: "http://127.0.0.1:18083/?id=1" },
+    output:
+      i < 4
+        ? JSON.stringify({
+            id: `proc-bin-${i}`,
+            command: ["objdump -d /tmp/www", "readelf -sW /tmp/www", "unsquashfs -l /tmp/img", "qemu-system-x86_64 -kernel vmlinuz"][i],
+            trace: "binary analysis ok",
+          })
+        : "HTTP/1.1 200 OK",
+  }));
+  const binarySessionState = assembleInvestigation({
+    observations: binarySessionObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const binaryDirs = directives(binarySessionState);
+  assert.equal(
+    binaryDirs.some((d) => d.text.includes("DEEP COVERAGE / TOOL BREADTH:")),
+    false,
+    "binary/firmware analysis session suppresses web-scanner DEEP COVERAGE directive",
+  );
+  assert.equal(
+    binaryDirs.some((d) => d.text.includes("INPUT VALIDATION COVERAGE:")),
+    false,
+    "binary/firmware analysis session without web scanners suppresses XSS INPUT VALIDATION directive",
+  );
+
+  // Synthetic placeholder versions are rejected and cyber_cve advisory text does not pollute detectedTechnologies
+  const synthFiltered = extractTechVersions(
+    [
+      "Server: nginx/1.24.0",
+      "grafana 99.99.99",
+      "jenkins 2.999.999",
+      "FakeApp 0.0.0",
+      "SSH-2.0-dropbear_2022.83",
+    ].join("\n"),
+  );
+  assert.ok(synthFiltered.includes("nginx 1.24.0"), "real version survives filter");
+  assert.ok(synthFiltered.includes("dropbear 2022.83"), "legitimate calendar version 2022.83 survives filter");
+  assert.equal(
+    synthFiltered.some((v) => /99\.99|2\.999|0\.0\.0/.test(v)),
+    false,
+    "synthetic placeholder versions (99.99.99, 2.999.999, 0.0.0) are filtered out",
+  );
+  const cveNoPolluteState = assembleInvestigation({
+    observations: [
+      {
+        tool: "curl",
+        hash: "p1",
+        success: true,
+        timestamp: new Date(nowMs - 5000).toISOString(),
+        input: { url: "https://ci.example.test/" },
+        output: "X-Jenkins: 2.555.2",
+      },
+      {
+        tool: "cyber_cve",
+        hash: "p2",
+        success: true,
+        timestamp: new Date(nowMs - 4000).toISOString(),
+        input: { action: "search", technology: "Jenkins", version: "2.555.2" },
+        output: JSON.stringify({
+          results: [{ id: "CVE-2026-84650", summary: "In Jenkins 2.579 and earlier, Grafana 12.4.9, ..." }],
+        }),
+      },
+    ],
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  assert.deepEqual(
+    cveNoPolluteState.detectedTechnologies ?? [],
+    [],
+    "cyber_cve advisory output never introduces false unverified versions into detectedTechnologies",
+  );
+
+  // historicalTools and historicalCveInputs preserve CVE & recon memory past the 200-observation window
+  const tailCurlObs = Array.from({ length: 18 }, (_, i) => ({
+    tool: "curl",
+    hash: `hist-${i}`,
+    success: true,
+    timestamp: new Date(nowMs - (20 - i) * 1000).toISOString(),
+    input: { url: "https://app.example.test/" },
+    output: "Server: RouterOS/7.16.1",
+  }));
+  const histState = assembleInvestigation({
+    observations: tailCurlObs,
+    tasks: [],
+    hypotheses: [],
+    historicalTools: ["cyber_cve", "subfinder", "ffuf", "nuclei"],
+    historicalCveInputs: [JSON.stringify({ action: "search", technology: "RouterOS", version: "7.16.1" })],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const histDirs = directives(histState);
+  assert.equal(
+    histDirs.some((d) => d.text.includes("CVE CHECK:") && d.text.includes("RouterOS 7.16.1")),
+    false,
+    "historicalCveInputs suppress redundant CVE CHECK past observation window",
+  );
+  assert.equal(
+    histDirs.some((d) => d.text.includes("DEEP COVERAGE / TOOL BREADTH:")),
+    false,
+    "historicalTools (ffuf/nuclei) suppress redundant DEEP COVERAGE directive",
+  );
+
+  // KnowledgeStore.sessionToolSummary preserves early cyber_cve & scanner usage beyond 210 observations
+  const { KnowledgeStore } = jiti(path.join(CORE, "src", "store.ts"));
+  const histDbPath = path.join(ws, "hist-store.sqlite");
+  const hks = new KnowledgeStore(histDbPath);
+  const hScope = "project-a1b2c3d4e5f60718293a4b5c";
+  const hSid = "ses-hist-summary";
+  hks.upsertSession({
+    id: hSid,
+    scope: hScope,
+    cwd: ws,
+    status: "active",
+    updatedAt: "2024-01-01T00:00:00Z",
+  });
+  hks.recordObservation({
+    id: "obs-h-cve",
+    sessionId: hSid,
+    scope: hScope,
+    tool: "cyber_cve",
+    input: JSON.stringify({ action: "search", technology: "RouterOS", version: "7.16.1" }),
+    output: JSON.stringify({ results: [] }),
+    success: true,
+    timestamp: "2024-01-01T00:00:01Z",
+  });
+  hks.recordObservation({
+    id: "obs-h-sub",
+    sessionId: hSid,
+    scope: hScope,
+    tool: "cyber_process",
+    input: JSON.stringify({ action: "read", id: "proc-sub" }),
+    output: JSON.stringify({ id: "proc-sub", command: "subfinder -d example.test", trace: "a.example.test" }),
+    success: true,
+    timestamp: "2024-01-01T00:00:02Z",
+  });
+  for (let i = 0; i < 210; i++) {
+    hks.recordObservation({
+      id: `obs-h-tail-${i}`,
+      sessionId: hSid,
+      scope: hScope,
+      tool: "curl",
+      input: JSON.stringify({ url: `https://example.test/${i}` }),
+      output: "ok",
+      success: true,
+      timestamp: new Date(Date.parse("2024-01-01T00:01:00Z") + i * 1000).toISOString(),
+    });
+  }
+  const summary = hks.sessionToolSummary(hSid, hScope);
+  assert.ok(summary.tools.includes("cyber_cve"), "sessionToolSummary remembers cyber_cve beyond 200-obs window");
+  assert.ok(summary.tools.includes("subfinder"), "sessionToolSummary remembers subfinder beyond 200-obs window");
+  assert.equal(summary.cveInputs.length, 1, "sessionToolSummary retains historical cyber_cve input");
+  hks.close();
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

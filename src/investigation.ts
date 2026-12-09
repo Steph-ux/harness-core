@@ -324,10 +324,34 @@ const MULTI_TARGET_TOOLS = new Set([
   "cyber_note",
 ]);
 
-function toolLoopKey(call: ToolCall): { key: string; label: string } {
-  if (!MULTI_TARGET_TOOLS.has(call.tool) || call.input === undefined || call.input === null) {
-    return { key: call.tool, label: call.tool };
+const BINARY_ANALYSIS_TOOLS = new Set([
+  "objdump", "readelf", "gdb", "radare2", "r2", "ghidra", "binwalk",
+  "unsquashfs", "checksec", "ropper", "ropgadget", "frida", "ltrace",
+  "strace", "nm", "sfdisk", "fdisk", "losetup", "7z",
+]);
+
+function isBinaryAnalysisTool(name: string): boolean {
+  const low = name.trim().toLowerCase();
+  return (
+    BINARY_ANALYSIS_TOOLS.has(low) ||
+    low === "qemu" ||
+    low.startsWith("qemu-") ||
+    low.startsWith("ghidra")
+  );
+}
+
+function stableCodeSignature(code: string): string {
+  const norm = code.replace(/\s+/g, " ").trim();
+  if (norm.length <= 120) return norm;
+  let hash = 2166136261;
+  for (let i = 0; i < norm.length; i++) {
+    hash ^= norm.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
   }
+  return `${norm.slice(0, 64)}#${(hash >>> 0).toString(16)}:${norm.length}`;
+}
+
+function toolLoopKey(call: ToolCall): { key: string; label: string } {
   let raw = call.input;
   if (typeof raw === "string" && raw.trim().startsWith("{")) {
     try {
@@ -336,10 +360,25 @@ function toolLoopKey(call: ToolCall): { key: string; label: string } {
       /* ignore */
     }
   }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+  const inp =
+    raw && typeof raw === "object" && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
+
+  if (call.tool === "execute") {
+    const code = typeof inp?.code === "string" ? inp.code : "";
+    if (code.trim()) {
+      return {
+        key: `execute::${stableCodeSignature(code)}`,
+        label: "execute",
+      };
+    }
     return { key: call.tool, label: call.tool };
   }
-  const inp = raw as Record<string, unknown>;
+
+  if (!MULTI_TARGET_TOOLS.has(call.tool) || !inp) {
+    return { key: call.tool, label: call.tool };
+  }
   const action = typeof inp.action === "string" ? inp.action.trim() : "";
   let target = "";
   if (call.tool === "cyber_cve") {
@@ -974,12 +1013,28 @@ export function directives(state: InvestigationState): Directive[] {
     });
   }
 
+  const hasBinaryAnalysis = [...used].some((t) => isBinaryAnalysisTool(t));
+  const hasWebScannerOrProxy = [...used].some((t) => {
+    const low = t.toLowerCase();
+    return (
+      low === "httpx" ||
+      low === "katana" ||
+      low === "ffuf" ||
+      low === "dalfox" ||
+      low === "sqlmap" ||
+      /(?:^|__)(?:playwright|burpsuite|chrome-devtools)[._]/i.test(low) ||
+      low === "playwright" ||
+      low === "burp"
+    );
+  });
+
   // Input validation coverage: ensure dynamic parameterized surfaces are not
   // closed without differential reflection (XSS) and query (SQLi) checks.
   const missingInputClasses = state.missingInputValidationClasses ?? [];
   if (
     state.hasParameterizedSurface &&
     hasHttpTools &&
+    (!hasBinaryAnalysis || hasWebScannerOrProxy) &&
     state.observationCount >= 12 &&
     missingInputClasses.length > 0
   ) {
@@ -1006,12 +1061,14 @@ export function directives(state: InvestigationState): Directive[] {
     state.observationCount >= 15 &&
     hasHttpTools
   ) {
-    const hasSpecializedTool = [...used].some((t) => {
-      if (t === "cyber_source" || t === "cyber_entity" || t === "poc-script")
-        return false;
-      const p = classifyToolPhase(t);
-      return p === "enumerate" || p === "exploit";
-    });
+    const hasSpecializedTool =
+      hasBinaryAnalysis ||
+      [...used].some((t) => {
+        if (t === "cyber_source" || t === "cyber_entity" || t === "poc-script")
+          return false;
+        const p = classifyToolPhase(t);
+        return p === "enumerate" || p === "exploit";
+      });
     if (!hasSpecializedTool) {
       const mcpList = (state.availableMcpServers ?? [])
         .map((s) => String(s).trim())
@@ -2764,6 +2821,14 @@ export function extractTechVersions(
       return;
     }
     if (!/^\d+\.\d+(?:\.\d+){0,2}(?:[a-z]\d*)?$/i.test(ver)) return;
+    if (ver === "0.0" || ver === "0.0.0") return;
+    const numericSegs = ver.split(".").map((s) => Number(s.replace(/[a-z].*$/i, "")));
+    if (
+      numericSegs.some((n) => n === 99 || n === 999 || n === 9999) ||
+      numericSegs.slice(1).some((n) => Number.isFinite(n) && n >= 900)
+    ) {
+      return;
+    }
     const lower = name.toLowerCase();
     if (TECH_NOISE_NAMES.has(lower) || TECH_NOISE_NAMES.has(`x-${lower}`)) return;
     const tokens = lower.split(/[^a-z0-9_-]+/).filter(Boolean);
@@ -2926,18 +2991,34 @@ export function assembleInvestigation(opts: {
   entityCount?: number;
   missionOpenStage?: string;
   availableMcpServers?: readonly string[];
+  historicalTools?: readonly string[];
+  historicalCveInputs?: readonly string[];
 }): InvestigationState {
   const signalObs =
     opts.missionObservations && opts.missionObservations.length > 0
       ? opts.missionObservations
       : opts.observations;
-  const calls: ToolCall[] = opts.observations.map((o) => ({
-    tool: o.tool,
-    outputHash: o.rawHash || o.hash,
-    success: o.success,
-    timestamp: o.timestamp,
-    ...(o.input !== undefined ? { input: o.input } : {}),
-  }));
+  const calls: ToolCall[] = opts.observations.map((o) => {
+    const base: ToolCall = {
+      tool: o.tool,
+      outputHash: o.rawHash || o.hash,
+      success: o.success,
+      timestamp: o.timestamp,
+      ...(o.input !== undefined ? { input: o.input } : {}),
+    };
+    if (o.tool === "cyber_process" && !isNonReadProcessAction(base)) {
+      const resolved = executedToolName(o);
+      if (resolved && resolved !== "cyber_process" && resolved !== "bash" && resolved !== "sh") {
+        base.tool = resolved;
+      } else {
+        const alt = allExecutedTools(o).find(
+          (t) => t && t !== "cyber_process" && t !== "bash" && t !== "sh",
+        );
+        if (alt) base.tool = alt;
+      }
+    }
+    return base;
+  });
   const openTaskCount = opts.tasks.filter(
     (t) => t.status === "pending" || t.status === "in-progress",
   ).length;
@@ -3017,6 +3098,9 @@ export function assembleInvestigation(opts: {
       for (const t of extractExecuteSandboxTools(o)) toolSet.add(t);
     }
   }
+  for (const t of opts.historicalTools ?? []) {
+    if (typeof t === "string" && t.trim()) toolSet.add(t.trim());
+  }
 
   // Mission-wide signal extraction
   const skillsLoaded = new Set<string>();
@@ -3032,6 +3116,29 @@ export function assembleInvestigation(opts: {
   let hasParameterizedSurface = false;
   let hasXssValidation = false;
   let hasSqliValidation = false;
+
+  if (opts.historicalCveInputs?.length) {
+    toolSet.add("cyber_cve");
+    for (const rawCveIn of opts.historicalCveInputs) {
+      if (typeof rawCveIn !== "string" || !rawCveIn.trim()) continue;
+      let parsed: Record<string, unknown> | undefined;
+      try {
+        const obj = JSON.parse(rawCveIn);
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsed = obj as Record<string, unknown>;
+        }
+      } catch {
+        /* Ignore non-JSON historical CVE input. */
+      }
+      if (!parsed) continue;
+      for (const field of ["technology", "query", "package", "cve"]) {
+        const val = parsed[field];
+        if (typeof val === "string" && val.trim()) {
+          queriedTechs.add(val.trim().toLowerCase());
+        }
+      }
+    }
+  }
 
   for (const t of toolSet) {
     const low = t.toLowerCase();
@@ -3149,13 +3256,14 @@ export function assembleInvestigation(opts: {
       hasSqliValidation = true;
     }
 
-    const isDraftOrLedger =
+    const skipTechScan =
       o.tool === "cyber_finding" ||
       o.tool === "cyber_report" ||
       o.tool === "cyber_tasks" ||
-      o.tool === "cyber_investigation";
+      o.tool === "cyber_investigation" ||
+      o.tool === "cyber_cve";
 
-    if (!isDraftOrLedger && outText) {
+    if (!skipTechScan && outText) {
       const scanOut = outText.slice(0, 4000);
       for (const tv of extractTechVersions(scanOut)) {
         const key = tv.toLowerCase();
