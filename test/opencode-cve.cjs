@@ -180,6 +180,8 @@ module.exports = async ({ assert, jiti }) => {
     queryCisaKev,
     queryFirstEpss,
     enrichCveResults,
+    resolveKnownCpe,
+    splitTechnologyAndVersion,
   } = jiti(path.join(CORE, "src", "cve-sources.ts"));
   assert.equal(categorizeTech("Apache 2.4.49"), "service", "apache is a service");
   assert.equal(categorizeTech("OpenSSH 8.2"), "service", "openssh is a service");
@@ -206,7 +208,7 @@ module.exports = async ({ assert, jiti }) => {
     assert.equal(categorizeTech(pkgTech), "package", `${pkgTech} is categorized as package`);
   }
 
-  // nvdSeverity supports CVSS v3.1, v3.0, and v2.0
+  // nvdSeverity supports CVSS v3.1, v4.0, v3.0, and v2.0
   assert.equal(
     nvdSeverity({
       cve: {
@@ -215,6 +217,15 @@ module.exports = async ({ assert, jiti }) => {
       },
     }),
     "CVSS:3.1 9.8 CRITICAL",
+  );
+  assert.equal(
+    nvdSeverity({
+      cve: {
+        id: "CVE-4",
+        metrics: { cvssMetricV40: [{ cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL" } }] },
+      },
+    }),
+    "CVSS:4.0 9.8 CRITICAL",
   );
   assert.equal(
     nvdSeverity({
@@ -310,7 +321,7 @@ module.exports = async ({ assert, jiti }) => {
     assert.equal(keyed.results.length, 1);
     assert.equal(keyed.results[0].severity, "CVSS:3.1 7.5 HIGH");
     assert.equal(seenHeaders[0]?.apiKey, "nvd-secret-key-test", "NVD_API_KEY sets apiKey header");
-    assert.match(seenUrls[0], /keywordSearch=Apache\+2\.4\.49/);
+    assert.match(seenUrls[0], /virtualMatchString=cpe%3A2\.3%3Aa%3Aapache%3Ahttp_server%3A2\.4\.49/);
 
     // Persistent state/nvd-api-key fallback when NVD_API_KEY env is unset
     delete process.env.NVD_API_KEY;
@@ -332,7 +343,7 @@ module.exports = async ({ assert, jiti }) => {
     await queryNvd("nginx");
     assert.equal(seenHeaders[0], null, "no apiKey header when NVD_API_KEY is unset");
 
-    // 2. Direct CPE lookup (cpe:... -> cpeName param, no keywordSearch fallback)
+    // 2. Direct CPE lookup (cpe:... -> virtualMatchString param, no keywordSearch fallback)
     seenUrls.length = 0;
     nvdFetch.mock.mockImplementation(async (url, init) => {
       seenUrls.push(String(url));
@@ -360,9 +371,9 @@ module.exports = async ({ assert, jiti }) => {
       );
     });
     const cpeRes = await queryNvd("cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*");
-    assert.equal(seenUrls.length, 1, "CPE lookup makes single cpeName request");
-    assert.match(seenUrls[0], /cpeName=cpe%3A2\.3%3Aa%3Aapache%3Ahttp_server/);
-    assert.ok(!seenUrls[0].includes("keywordSearch="), "CPE lookup uses cpeName instead of keywordSearch");
+    assert.equal(seenUrls.length, 1, "CPE lookup makes single virtualMatchString request");
+    assert.match(seenUrls[0], /virtualMatchString=cpe%3A2\.3%3Aa%3Aapache%3Ahttp_server/);
+    assert.ok(!seenUrls[0].includes("keywordSearch="), "CPE lookup uses virtualMatchString instead of keywordSearch");
     assert.deepEqual(
       cpeRes.results.map((r) => r.id),
       ["CVE-2021-42013", "CVE-2021-41524"],
@@ -417,23 +428,23 @@ module.exports = async ({ assert, jiti }) => {
       "negative control: non-HTTP(S) and empty reference URLs are rejected",
     );
 
-    // 3. Version fallback + CPE range & summary matching + sorting
+    // 3. Version fallback on unmapped product + CPE range & summary matching + sorting
     seenUrls.length = 0;
     nvdFetch.mock.mockImplementation(async (url) => {
       const u = String(url);
       seenUrls.push(u);
       const q = new URL(u).searchParams.get("keywordSearch");
-      if (q === "Apache 2.4.49") {
+      if (q === "SampleWeb 2.4.49") {
         return new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 });
       }
-      assert.equal(q, "Apache", "fallback queries bounded keywordSearch=cleanKeyword");
+      assert.equal(q, "SampleWeb", "fallback queries bounded keywordSearch=cleanKeyword");
       return new Response(
         JSON.stringify({
           vulnerabilities: [
             {
               cve: {
                 id: "CVE-EXCLUDED-FIXED",
-                descriptions: [{ lang: "en", value: "Fixed in Apache 2.4.49" }],
+                descriptions: [{ lang: "en", value: "Fixed in SampleWeb 2.4.49" }],
                 metrics: { cvssMetricV31: [{ cvssData: { baseScore: 10.0, baseSeverity: "CRITICAL" } }] },
                 configurations: [
                   {
@@ -442,7 +453,7 @@ module.exports = async ({ assert, jiti }) => {
                         cpeMatch: [
                           {
                             vulnerable: true,
-                            criteria: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+                            criteria: "cpe:2.3:a:sampleweb:http_server:*:*:*:*:*:*:*:*",
                             versionEndExcluding: "2.4.49",
                           },
                         ],
@@ -455,7 +466,7 @@ module.exports = async ({ assert, jiti }) => {
             {
               cve: {
                 id: "CVE-SUMMARY-BEFORE-EXCLUDED",
-                descriptions: [{ lang: "en", value: "Apache 2.4.x before 2.4.48 issue" }],
+                descriptions: [{ lang: "en", value: "SampleWeb 2.4.x before 2.4.48 issue" }],
                 metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.5, baseSeverity: "CRITICAL" } }] },
               },
             },
@@ -469,7 +480,7 @@ module.exports = async ({ assert, jiti }) => {
                     nodes: [
                       {
                         negate: true,
-                        cpeMatch: [{ vulnerable: true, criteria: "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*" }],
+                        cpeMatch: [{ vulnerable: true, criteria: "cpe:2.3:a:sampleweb:http_server:2.4.49:*:*:*:*:*:*:*" }],
                       },
                       {
                         cpeMatch: [{ vulnerable: false, criteria: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*" }],
@@ -482,7 +493,7 @@ module.exports = async ({ assert, jiti }) => {
             {
               cve: {
                 id: "CVE-SUMMARY-MATCH",
-                descriptions: [{ lang: "en", value: "Apache HTTP Server 2.4.0 through 2.4.50 flaw" }],
+                descriptions: [{ lang: "en", value: "SampleWeb HTTP Server 2.4.0 through 2.4.50 flaw" }],
                 metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.9, baseSeverity: "CRITICAL" } }] },
               },
             },
@@ -498,7 +509,7 @@ module.exports = async ({ assert, jiti }) => {
                         cpeMatch: [
                           {
                             vulnerable: true,
-                            criteria: "cpe:2.3:a:apache:http_server:2.4.49:*:*:*:*:*:*:*",
+                            criteria: "cpe:2.3:a:sampleweb:http_server:2.4.49:*:*:*:*:*:*:*",
                           },
                         ],
                       },
@@ -519,7 +530,7 @@ module.exports = async ({ assert, jiti }) => {
                         cpeMatch: [
                           {
                             vulnerable: true,
-                            criteria: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+                            criteria: "cpe:2.3:a:sampleweb:http_server:*:*:*:*:*:*:*:*",
                             versionStartExcluding: "2.4.48",
                             versionEndIncluding: "2.4.49",
                           },
@@ -542,7 +553,7 @@ module.exports = async ({ assert, jiti }) => {
                         cpeMatch: [
                           {
                             vulnerable: true,
-                            criteria: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
+                            criteria: "cpe:2.3:a:sampleweb:http_server:*:*:*:*:*:*:*:*",
                             versionStartIncluding: "2.4.0",
                             versionEndExcluding: "2.4.50",
                           },
@@ -558,7 +569,7 @@ module.exports = async ({ assert, jiti }) => {
         { status: 200 },
       );
     });
-    const fallbackRes = await queryNvd("Apache", "2.4.49");
+    const fallbackRes = await queryNvd("SampleWeb", "2.4.49");
     assert.equal(seenUrls.length, 2, "falls back to keywordSearch=cleanKeyword when version query returns 0");
     assert.deepEqual(
       fallbackRes.results.map((r) => r.id),
@@ -663,18 +674,53 @@ module.exports = async ({ assert, jiti }) => {
     );
     assert.equal(tailRes.results[0]?.id, "CVE-2026-84411", "recent 2026 CVE from tail page ranks ahead of 2018 entry");
 
-    // Versioned fallback with tail pagination: "RouterOS 7.16.1" returns 0 rows,
-    // falls back to "RouterOS" tail page, and matches CVE-2026-84411 by CPE range (7.0 <= 7.16.1 < 7.18)
-    // even though summary omits literal "7.16.1".
+    // Known CPE virtualMatchString + supplemental tail keywordSearch for awaiting-analysis CVEs:
+    // "RouterOS", "7.16.1" queries virtualMatchString=cpe:2.3:o:mikrotik:routeros:7.16.1
+    // AND supplements from tail keywordSearch="RouterOS" so both CPE-matched CVEs and
+    // recent awaiting-analysis CVEs (configurations: [], no version string in prose) are kept.
     const verUrls = [];
     nvdFetch.mock.mockImplementation(async (url) => {
       const u = String(url);
       verUrls.push(u);
       const parsed = new URL(u);
-      const q = parsed.searchParams.get("keywordSearch") ?? "";
+      const vms = parsed.searchParams.get("virtualMatchString") ?? "";
       const startIndex = Number(parsed.searchParams.get("startIndex") ?? "0");
-      if (q.includes("7.16.1")) {
-        return new Response(JSON.stringify({ totalResults: 0, vulnerabilities: [] }), { status: 200 });
+      if (vms) {
+        return new Response(
+          JSON.stringify({
+            totalResults: 1,
+            vulnerabilities: [
+              {
+                cve: {
+                  id: "CVE-2026-86060",
+                  descriptions: [{ lang: "en", value: "RouterOS SSH argument-handling flaw." }],
+                  metrics: {
+                    cvssMetricV40: [
+                      { cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL", vectorString: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N" } },
+                    ],
+                  },
+                  configurations: [
+                    {
+                      nodes: [
+                        {
+                          cpeMatch: [
+                            {
+                              vulnerable: true,
+                              criteria: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
+                              versionStartIncluding: "7.0",
+                              versionEndExcluding: "7.22",
+                            },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       if (startIndex === 0) {
         return new Response(
@@ -700,28 +746,13 @@ module.exports = async ({ assert, jiti }) => {
             {
               cve: {
                 id: "CVE-2026-84411",
-                descriptions: [{ lang: "en", value: "The web management service in affected RouterOS versions contains an underflow." }],
+                descriptions: [{ lang: "en", value: "The web management service in affected RouterOS versions contains an integer underflow." }],
                 metrics: {
-                  cvssMetricV31: [
-                    { cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL", vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" } },
+                  cvssMetricV40: [
+                    { cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL", vectorString: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N" } },
                   ],
                 },
-                configurations: [
-                  {
-                    nodes: [
-                      {
-                        cpeMatch: [
-                          {
-                            vulnerable: true,
-                            criteria: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
-                            versionStartIncluding: "7.0",
-                            versionEndExcluding: "7.18",
-                          },
-                        ],
-                      },
-                    ],
-                  },
-                ],
+                configurations: [],
               },
             },
           ],
@@ -730,11 +761,58 @@ module.exports = async ({ assert, jiti }) => {
       );
     });
     const routerVerRes = await queryNvd("RouterOS", "7.16.1");
-    assert.ok(verUrls.some((u) => u.includes("startIndex=160")), "versioned fallback also fetches NVD tail page");
+    assert.ok(
+      verUrls.some((u) => u.includes("virtualMatchString=cpe%3A2.3%3Ao%3Amikrotik%3Arouteros%3A7.16.1")),
+      "known product+version queries NVD virtualMatchString CPE",
+    );
+    assert.ok(verUrls.some((u) => u.includes("startIndex=160")), "supplemental keywordSearch also fetches NVD tail page");
     assert.deepEqual(
       routerVerRes.results.map((r) => r.id),
-      ["CVE-2026-84411"],
-      "versioned CPE range matches RouterOS 7.16.1 from tail page and excludes mismatched 2018 CVE",
+      ["CVE-2026-86060", "CVE-2026-84411"],
+      "retains CPE-matched CVEs plus recent awaiting-analysis RouterOS CVEs without configurations while excluding 2018 mismatches",
+    );
+
+    // PHP 8.3.33 keeps virtualMatchString PHP CVEs and rejects unrelated unanalyzed web-app summaries mentioning .php
+    nvdFetch.mock.mockImplementation(async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.searchParams.get("virtualMatchString")) {
+        return new Response(
+          JSON.stringify({
+            totalResults: 1,
+            vulnerabilities: [
+              {
+                cve: {
+                  id: "CVE-2026-93682",
+                  descriptions: [{ lang: "en", value: "In PHP before 8.3.34, HTTP stream wrapper issue." }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.1, baseSeverity: "HIGH" } }] },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          totalResults: 1,
+          vulnerabilities: [
+            {
+              cve: {
+                id: "CVE-2026-142691",
+                descriptions: [{ lang: "en", value: "Dolibarr ERP CRM 8.0.0 through 24.0.4 allows auth bypass via admin/user.php" }],
+                metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.1, baseSeverity: "HIGH" } }] },
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const phpRes = await queryNvd("PHP", "8.3.33");
+    assert.deepEqual(
+      phpRes.results.map((r) => r.id),
+      ["CVE-2026-93682"],
+      "PHP 8.3.33 returns real PHP CPE CVEs and rejects unrelated .php app advisories",
     );
   } finally {
     nvdFetch.mock.restore();
@@ -1183,6 +1261,53 @@ module.exports = async ({ assert, jiti }) => {
         assert.equal(matchedCve.epss, 0.42, "partial EPSS scores from batch 1 survive batch 2 error");
       } finally {
         globalThis.fetch = prevFetch;
+      }
+
+      // Inline version extraction & splitTechnologyAndVersion / resolveKnownCpe helpers
+      assert.deepEqual(
+        splitTechnologyAndVersion("Jenkins", "Jenkins 2.555.2", undefined),
+        { tech: "Jenkins", version: "2.555.2" },
+        "splitTechnologyAndVersion extracts trailing version from query when technology omits it",
+      );
+      assert.deepEqual(
+        splitTechnologyAndVersion(undefined, "Grafana 12.4.3", undefined),
+        { tech: "Grafana", version: "12.4.3" },
+        "splitTechnologyAndVersion extracts technology + version from query alone",
+      );
+      assert.equal(
+        resolveKnownCpe("phpMyAdmin", "5.2.1"),
+        "cpe:2.3:a:phpmyadmin:phpmyadmin:5.2.1",
+      );
+
+      const inlineUrls = [];
+      const prevInlineFetch = globalThis.fetch;
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        inlineUrls.push(u);
+        return new Response(JSON.stringify({ totalResults: 0, vulnerabilities: [] }), { status: 200 });
+      };
+      try {
+        const jenkinsSearch = JSON.parse(
+          (await tool.execute({ action: "search", technology: "Jenkins", query: "Jenkins 2.555.2" }, context)).content,
+        );
+        assert.equal(jenkinsSearch.query, "Jenkins");
+        assert.equal(jenkinsSearch.version, "2.555.2", "cyber_cve search extracts version from query");
+        assert.ok(
+          inlineUrls.some((u) => u.includes("virtualMatchString=cpe%3A2.3%3Aa%3Ajenkins%3Ajenkins%3A2.555.2")),
+          "cyber_cve dispatches parsed Jenkins version to NVD virtualMatchString",
+        );
+
+        const grafanaSearch = JSON.parse(
+          (await tool.execute({ action: "search", query: "Grafana 12.4.3" }, context)).content,
+        );
+        assert.equal(grafanaSearch.query, "Grafana");
+        assert.equal(grafanaSearch.version, "12.4.3", "cyber_cve search extracts version from standalone query");
+        assert.ok(
+          inlineUrls.some((u) => u.includes("virtualMatchString=cpe%3A2.3%3Aa%3Agrafana%3Agrafana%3A12.4.3")),
+          "cyber_cve dispatches parsed Grafana version to NVD virtualMatchString",
+        );
+      } finally {
+        globalThis.fetch = prevInlineFetch;
       }
 
       // Direct CVE-ID lookup via queryNvd + cyber_cve(action="lookup"|"search", cve="CVE-...")

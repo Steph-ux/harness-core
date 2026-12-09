@@ -1825,5 +1825,60 @@ module.exports = async ({ assert, jiti }) => {
     "router/appliance version RouterOS 7.16.1 triggers mandatory CVE CHECK naming exact version",
   );
 
+  // Extended web/admin/app stack detection (phpMyAdmin 5.2.1, OnlyOffice 9.4.0)
+  const adminStackObs = Array.from({ length: 8 }, (_, i) => ({
+    tool: "curl",
+    hash: `adm-${i}`,
+    success: true,
+    timestamp: new Date(nowMs - (10 - i) * 1000).toISOString(),
+    input: { url: "https://app.example.test/" },
+    output:
+      i === 0
+        ? "Server header: phpMyAdmin 5.2.1 | OnlyOffice 9.4.0"
+        : "HTTP/1.1 200 OK",
+  }));
+  const adminStackState = assembleInvestigation({
+    observations: adminStackObs,
+    tasks: [],
+    hypotheses: [],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const adminCveDir = directives(adminStackState).find((d) => d.text.includes("CVE CHECK:"));
+  assert.ok(
+    adminCveDir &&
+      adminCveDir.priority === "mandatory" &&
+      adminCveDir.text.includes("phpMyAdmin 5.2.1") &&
+      adminCveDir.text.includes("OnlyOffice 9.4.0"),
+    "phpMyAdmin 5.2.1 and OnlyOffice 9.4.0 trigger mandatory CVE CHECK naming exact versions",
+  );
+
+  // Multi-target tools with distinct targets do NOT trigger tool-loop; repeated identical target still triggers critical
+  const distinctCveCalls = [
+    { tool: "cyber_cve", outputHash: "c1", success: true, timestamp: ts, input: { action: "search", technology: "Jenkins", version: "2.555.2" } },
+    { tool: "cyber_cve", outputHash: "c2", success: true, timestamp: ts, input: { action: "search", technology: "Grafana", version: "12.4.3" } },
+    { tool: "cyber_cve", outputHash: "c3", success: true, timestamp: ts, input: { action: "search", technology: "PHP", version: "8.3.33" } },
+    { tool: "cyber_cve", outputHash: "c4", success: true, timestamp: ts, input: { action: "search", technology: "phpMyAdmin", version: "5.2.1" } },
+    { tool: "cyber_cve", outputHash: "c5", success: true, timestamp: ts, input: { action: "search", technology: "Keycloak" } },
+  ];
+  assert.equal(
+    detectStagnation(distinctCveCalls, 3, 1, Date.parse(ts)).some((s) => s.kind === "tool-loop"),
+    false,
+    "5 cyber_cve calls on distinct technologies produce no tool-loop stagnation signal",
+  );
+  const repeatedCveCalls = Array.from({ length: 5 }, (_, i) => ({
+    tool: "cyber_cve",
+    outputHash: `rc-${i}`,
+    success: true,
+    timestamp: ts,
+    input: { action: "search", technology: "Jenkins", version: "2.555.2" },
+  }));
+  const repeatedCveSignals = detectStagnation(repeatedCveCalls, 3, 0, Date.parse(ts));
+  assert.equal(
+    repeatedCveSignals.find((s) => s.kind === "tool-loop")?.severity,
+    "critical",
+    "5 cyber_cve calls on the same technology still trigger critical tool-loop",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

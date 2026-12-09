@@ -373,7 +373,12 @@ export default {
     const { OSV_ECOSYSTEMS, summarizeOsv } = await importFresh(
       path.join(coreRoot(), "src", "osv.ts"),
     );
-    const { enrichCveResults, multiSourceLookup, queryCisaKev } = await importFresh(
+    const {
+      enrichCveResults,
+      multiSourceLookup,
+      queryCisaKev,
+      splitTechnologyAndVersion,
+    } = await importFresh(
       path.join(coreRoot(), "src", "cve-sources.ts"),
     );
     const {
@@ -2293,11 +2298,15 @@ export default {
             },
             technology: {
               type: "string",
-              description: "For search: the technology name (e.g. 'Apache', 'OpenSSH', 'WordPress').",
+              description: "For search: the technology name or 'cpe:2.3:...' URI (e.g. 'Apache', 'Jenkins', 'RouterOS').",
             },
             query: {
               type: "string",
               description: "Alias for technology when action=search.",
+            },
+            version: {
+              type: "string",
+              description: "Exact detected version (e.g. '2.555.2', '7.16.1') to match against NVD CPE ranges and OSV.",
             },
             filterLocalOnly: {
               type: "boolean",
@@ -2314,7 +2323,6 @@ export default {
               type: "string",
               description: "The package name, as the ecosystem writes it.",
             },
-            version: { type: "string", description: "The version to test." },
             packages: {
               type: "array",
               items: {
@@ -2393,13 +2401,12 @@ export default {
             return { content: JSON.stringify(result) };
           }
           if (input.action === "search") {
-            const rawTech =
-              typeof input.technology === "string" && input.technology.trim()
-                ? input.technology
-                : typeof input.query === "string"
-                  ? input.query
-                  : "";
-            const tech = rawTech.trim();
+            const parsed = splitTechnologyAndVersion(
+              typeof input.technology === "string" ? input.technology : undefined,
+              typeof input.query === "string" ? input.query : undefined,
+              input.version !== undefined ? String(input.version) : undefined,
+            );
+            const tech = parsed.tech.trim();
             if (!tech || tech.length > 200)
               throw new Error(
                 "search requires a technology name (max 200 chars)",
@@ -2415,8 +2422,8 @@ export default {
                 "Search technology tokens cannot start with '-'",
               );
             let version: string | undefined;
-            if (input.version !== undefined) {
-              const rawVer = String(input.version).trim();
+            if (parsed.version) {
+              const rawVer = parsed.version.trim();
               if (rawVer) {
                 if (
                   rawVer.length > 100 ||

@@ -314,6 +314,62 @@ function isNonReadProcessAction(call: ToolCall): boolean {
   );
 }
 
+const MULTI_TARGET_TOOLS = new Set([
+  "cyber_cve",
+  "cyber_finding",
+  "cyber_entity",
+  "cyber_verification",
+  "cyber_tasks",
+  "cyber_source",
+  "cyber_note",
+]);
+
+function toolLoopKey(call: ToolCall): { key: string; label: string } {
+  if (!MULTI_TARGET_TOOLS.has(call.tool) || call.input === undefined || call.input === null) {
+    return { key: call.tool, label: call.tool };
+  }
+  let raw = call.input;
+  if (typeof raw === "string" && raw.trim().startsWith("{")) {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { key: call.tool, label: call.tool };
+  }
+  const inp = raw as Record<string, unknown>;
+  const action = typeof inp.action === "string" ? inp.action.trim() : "";
+  let target = "";
+  if (call.tool === "cyber_cve") {
+    const pkgList = Array.isArray(inp.packages)
+      ? inp.packages
+          .map((p) => (p && typeof p === "object" ? (p as Record<string, unknown>).package : ""))
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .join(",")
+      : "";
+    const subject = [inp.cve, inp.technology, inp.query, inp.package]
+      .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+      ?.trim() ?? pkgList;
+    const version =
+      typeof inp.version === "string" || typeof inp.version === "number"
+        ? String(inp.version).trim()
+        : "";
+    target = [action, subject, version].filter(Boolean).join(":").toLowerCase().slice(0, 120);
+  } else {
+    const subject = [inp.id, inp.findingId, inp.taskId, inp.key, inp.title, inp.label]
+      .find((v): v is string => typeof v === "string" && v.trim().length > 0)
+      ?.trim() ?? "";
+    target = [action, subject].filter(Boolean).join(":").toLowerCase().slice(0, 120);
+  }
+  if (!target) return { key: call.tool, label: call.tool };
+  return {
+    key: `${call.tool}::${target}`,
+    label: `${call.tool} (${target.slice(0, 48)})`,
+  };
+}
+
 export function detectStagnation(
   calls: readonly ToolCall[],
   openTaskCount: number,
@@ -331,15 +387,18 @@ export function detectStagnation(
     .filter((call) => !isNonReadProcessAction(call))
     .slice(-WINDOW_SIZE);
 
-  // Tool loop: same tool called N+ times in the window
-  const toolCounts = new Map<string, number>();
-  for (const call of recentActionable)
-    toolCounts.set(call.tool, (toolCounts.get(call.tool) ?? 0) + 1);
-  for (const [tool, count] of toolCounts) {
+  // Tool loop: same tool (and same target for multi-target ledger/lookup tools) called N+ times
+  const toolCounts = new Map<string, { count: number; label: string }>();
+  for (const call of recentActionable) {
+    const { key, label } = toolLoopKey(call);
+    const cur = toolCounts.get(key);
+    toolCounts.set(key, { count: (cur?.count ?? 0) + 1, label });
+  }
+  for (const { count, label } of toolCounts.values()) {
     if (count >= LOOP_THRESHOLD) {
       signals.push({
         kind: "tool-loop",
-        detail: `${tool} called ${count} times in last ${recentActionable.length} calls`,
+        detail: `${label} called ${count} times in last ${recentActionable.length} calls`,
         severity: count >= LOOP_THRESHOLD + 2 ? "critical" : "warning",
       });
     }
@@ -2668,7 +2727,7 @@ function executedToolName(obs: {
 // ---------------------------------------------------------------------------
 
 const TECH_VERSION_RE =
-  /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt|RouterOS|MikroTik|FortiOS|FortiGate|Cisco[\s-]?IOS|PAN-OS|Junos|UniFi|EdgeOS|pfSense|OPNsense|OpenWrt|ESXi|vCenter|BIG-IP|NetScaler|Ivanti|SonicOS|Synology|QNAP|Proxmox|Dropbear|BusyBox|dnsmasq)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
+  /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt|RouterOS|MikroTik|FortiOS|FortiGate|Cisco[\s-]?IOS|PAN-OS|Junos|UniFi|EdgeOS|pfSense|OPNsense|OpenWrt|ESXi|vCenter|BIG-IP|NetScaler|Ivanti|SonicOS|Synology|QNAP|Proxmox|Dropbear|BusyBox|dnsmasq|phpMyAdmin|OnlyOffice|Nextcloud|OwnCloud|Gitea|Elasticsearch|Kibana|Logstash|Harbor|SonarQube|Nexus|Artifactory|Vault|Consul|Caddy|Envoy|Kong|Varnish|Squid|Exim|Postfix|Dovecot|Samba|ProFTPD|vsftpd|Moodle|Webmin|Portainer|ArgoCD|Metabase|Superset|Airflow|Redmine|cPanel|Plesk)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
 
 const PAYMENT_SURFACE_RE =
   /\b(?:payment|paiement|checkout|billing|facture|mafacture|encaisse\w*|wallet|homecash|abonnement|subscription|stripe|fedapay|kkiapay|cinetpay|paypal|mobile[-_ ]?money|momo|cart|panier|coupon|promo[-_ ]?code|credit[-_ ]?balance|pro[-_ ]?plan)\b/i;
