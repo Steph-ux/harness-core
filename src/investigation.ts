@@ -843,7 +843,7 @@ export function directives(state: InvestigationState): Directive[] {
         state.observationCount >= 10 || uncheckedTechs.length >= 2
           ? "mandatory"
           : "recommended",
-      text: `CVE CHECK: Versioned technologies detected without CVE verification (${uncheckedTechs.slice(0, 5).join(", ")}${uncheckedTechs.length > 5 ? "..." : ""}). Run cyber_cve action="search" (technology + version) or action="lookup" (cve="CVE-YYYY-NNNN" or OSV package) for each component, and correlate advisories with observed behavior.`,
+      text: `CVE CHECK: Versioned technologies detected without CVE verification (${uncheckedTechs.slice(0, 5).join(", ")}${uncheckedTechs.length > 5 ? "..." : ""}). Run cyber_cve action="search" passing the exact technology AND version (plus hardware model when observed) or action="lookup" (cve="CVE-YYYY-NNNN" or OSV package) for each component, and correlate advisories with observed behavior.`,
     });
   } else if (hasRecon && !hasCveLookup && state.observationCount > 5) {
     result.push({
@@ -2668,7 +2668,7 @@ function executedToolName(obs: {
 // ---------------------------------------------------------------------------
 
 const TECH_VERSION_RE =
-  /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
+  /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt|RouterOS|MikroTik|FortiOS|FortiGate|Cisco[\s-]?IOS|PAN-OS|Junos|UniFi|EdgeOS|pfSense|OPNsense|OpenWrt|ESXi|vCenter|BIG-IP|NetScaler|Ivanti|SonicOS|Synology|QNAP|Proxmox|Dropbear|BusyBox|dnsmasq)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
 
 const PAYMENT_SURFACE_RE =
   /\b(?:payment|paiement|checkout|billing|facture|mafacture|encaisse\w*|wallet|homecash|abonnement|subscription|stripe|fedapay|kkiapay|cinetpay|paypal|mobile[-_ ]?money|momo|cart|panier|coupon|promo[-_ ]?code|credit[-_ ]?balance|pro[-_ ]?plan)\b/i;

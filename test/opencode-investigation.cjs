@@ -1799,5 +1799,31 @@ module.exports = async ({ assert, jiti }) => {
     "wildcard/apex mission with 0 subdomain sources still emits mandatory SUBDOMAIN COMPLETENESS",
   );
 
+  // Router / appliance versions (e.g. RouterOS 7.16.1) trigger CVE CHECK with version reminder
+  const routerObs = Array.from({ length: 10 }, (_, i) => ({
+    tool: "cyber_process",
+    hash: `rtr-${i}`,
+    success: true,
+    timestamp: new Date(nowMs - (12 - i) * 1000).toISOString(),
+    input: { action: "read", id: `proc-rtr-${i}` },
+    output:
+      i === 0
+        ? "SNMP sysDescr: RouterOS RB2011UiAS | MikroTik RouterOS 7.16.1 (stable)"
+        : "probe ok",
+  }));
+  const routerState = assembleInvestigation({
+    observations: routerObs,
+    tasks: [],
+    hypotheses: [],
+    entities: [{ type: "technology", key: "RouterOS 7.16.1", label: "RouterOS 7.16.1" }],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const routerCveDir = directives(routerState).find((d) => d.text.includes("CVE CHECK:"));
+  assert.ok(
+    routerCveDir && routerCveDir.priority === "mandatory" && routerCveDir.text.includes("RouterOS 7.16.1"),
+    "router/appliance version RouterOS 7.16.1 triggers mandatory CVE CHECK naming exact version",
+  );
+
   fs.rmSync(ws, { recursive: true, force: true });
 };

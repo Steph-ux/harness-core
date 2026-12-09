@@ -573,7 +573,7 @@ module.exports = async ({ assert, jiti }) => {
 
     nvdFetch.mock.mockImplementation(
       async () =>
-        new Response("x".repeat(2 * 1024 * 1024 + 16), { status: 200 }),
+        new Response("x".repeat(4 * 1024 * 1024 + 16), { status: 200 }),
     );
     const errStreamSize = await queryNvd("nginx");
     assert.deepEqual(errStreamSize.results, []);
@@ -592,6 +592,150 @@ module.exports = async ({ assert, jiti }) => {
 
     const errEmpty = await queryNvd("   ");
     assert.deepEqual(errEmpty, { results: [], error: "invalid-nvd-query" });
+
+    // Tail pagination: when totalResults exceeds NVD_PAGE_SIZE (100), queryNvd
+    // fetches the newest tail page (startIndex = totalResults - 100) and ranks 2026 CVEs first.
+    const paginatedUrls = [];
+    nvdFetch.mock.mockImplementation(async (url) => {
+      const u = String(url);
+      paginatedUrls.push(u);
+      const parsed = new URL(u);
+      const startIndex = Number(parsed.searchParams.get("startIndex") ?? "0");
+      if (startIndex === 0) {
+        return new Response(
+          JSON.stringify({
+            totalResults: 260,
+            vulnerabilities: [
+              {
+                cve: {
+                  id: "CVE-2018-7445",
+                  descriptions: [{ lang: "en", value: "Legacy RouterOS SMB buffer overflow before 6.41.3." }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL" } }] },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          totalResults: 260,
+          vulnerabilities: [
+            {
+              cve: {
+                id: "CVE-2026-84411",
+                descriptions: [
+                  { lang: "en", value: "The web management service in affected RouterOS versions contains a pre-auth RCE integer underflow." },
+                ],
+                metrics: {
+                  cvssMetricV31: [
+                    { cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL", vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" } },
+                  ],
+                },
+                configurations: [
+                  {
+                    nodes: [
+                      {
+                        cpeMatch: [
+                          {
+                            vulnerable: true,
+                            criteria: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
+                            versionStartIncluding: "7.0",
+                            versionEndExcluding: "7.18",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const tailRes = await queryNvd("RouterOS");
+    assert.ok(
+      paginatedUrls.some((u) => u.includes("startIndex=160")),
+      "queryNvd fetches tail page (startIndex=160 when totalResults=260)",
+    );
+    assert.equal(tailRes.results[0]?.id, "CVE-2026-84411", "recent 2026 CVE from tail page ranks ahead of 2018 entry");
+
+    // Versioned fallback with tail pagination: "RouterOS 7.16.1" returns 0 rows,
+    // falls back to "RouterOS" tail page, and matches CVE-2026-84411 by CPE range (7.0 <= 7.16.1 < 7.18)
+    // even though summary omits literal "7.16.1".
+    const verUrls = [];
+    nvdFetch.mock.mockImplementation(async (url) => {
+      const u = String(url);
+      verUrls.push(u);
+      const parsed = new URL(u);
+      const q = parsed.searchParams.get("keywordSearch") ?? "";
+      const startIndex = Number(parsed.searchParams.get("startIndex") ?? "0");
+      if (q.includes("7.16.1")) {
+        return new Response(JSON.stringify({ totalResults: 0, vulnerabilities: [] }), { status: 200 });
+      }
+      if (startIndex === 0) {
+        return new Response(
+          JSON.stringify({
+            totalResults: 260,
+            vulnerabilities: [
+              {
+                cve: {
+                  id: "CVE-2018-7445",
+                  descriptions: [{ lang: "en", value: "Legacy RouterOS before 6.41.3" }],
+                  metrics: { cvssMetricV31: [{ cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL" } }] },
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          totalResults: 260,
+          vulnerabilities: [
+            {
+              cve: {
+                id: "CVE-2026-84411",
+                descriptions: [{ lang: "en", value: "The web management service in affected RouterOS versions contains an underflow." }],
+                metrics: {
+                  cvssMetricV31: [
+                    { cvssData: { baseScore: 9.8, baseSeverity: "CRITICAL", vectorString: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" } },
+                  ],
+                },
+                configurations: [
+                  {
+                    nodes: [
+                      {
+                        cpeMatch: [
+                          {
+                            vulnerable: true,
+                            criteria: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
+                            versionStartIncluding: "7.0",
+                            versionEndExcluding: "7.18",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const routerVerRes = await queryNvd("RouterOS", "7.16.1");
+    assert.ok(verUrls.some((u) => u.includes("startIndex=160")), "versioned fallback also fetches NVD tail page");
+    assert.deepEqual(
+      routerVerRes.results.map((r) => r.id),
+      ["CVE-2026-84411"],
+      "versioned CPE range matches RouterOS 7.16.1 from tail page and excludes mismatched 2018 CVE",
+    );
   } finally {
     nvdFetch.mock.restore();
     if (savedNvdKey === undefined) delete process.env.NVD_API_KEY;
