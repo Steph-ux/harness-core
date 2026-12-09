@@ -182,6 +182,8 @@ module.exports = async ({ assert, jiti }) => {
     enrichCveResults,
     resolveKnownCpe,
     splitTechnologyAndVersion,
+    pickCpePrefixFromProducts,
+    resolveDynamicCpe,
   } = jiti(path.join(CORE, "src", "cve-sources.ts"));
   assert.equal(categorizeTech("Apache 2.4.49"), "service", "apache is a service");
   assert.equal(categorizeTech("OpenSSH 8.2"), "service", "openssh is a service");
@@ -569,7 +571,7 @@ module.exports = async ({ assert, jiti }) => {
         { status: 200 },
       );
     });
-    const fallbackRes = await queryNvd("SampleWeb", "2.4.49");
+    const fallbackRes = await queryNvd("SampleWeb", "2.4.49", { resolveCpe: false });
     assert.equal(seenUrls.length, 2, "falls back to keywordSearch=cleanKeyword when version query returns 0");
     assert.deepEqual(
       fallbackRes.results.map((r) => r.id),
@@ -814,6 +816,127 @@ module.exports = async ({ assert, jiti }) => {
       ["CVE-2026-93682"],
       "PHP 8.3.33 returns real PHP CPE CVEs and rejects unrelated .php app advisories",
     );
+
+    // Dynamic CPE resolution via /cpes/2.0: pickCpePrefixFromProducts + cached resolveDynamicCpe + queryNvd
+    assert.equal(
+      pickCpePrefixFromProducts("Cacti", [
+        { cpe: { cpeName: "cpe:2.3:a:cacti:cacti:1.2.25:*:*:*:*:*:*:*" } },
+        { cpe: { cpeName: "cpe:2.3:a:cacti:cacti:1.2.26:*:*:*:*:*:*:*" } },
+        { cpe: { cpeName: "cpe:2.3:a:cacti:superlinks:1.4:*:*:*:*:*:*:*" } },
+      ]),
+      "cpe:2.3:a:cacti:cacti",
+      "pickCpePrefixFromProducts picks dominant matching product CPE prefix",
+    );
+    assert.equal(
+      pickCpePrefixFromProducts("Dolibarr", [
+        {
+          cpe: {
+            cpeName: "cpe:2.3:a:dolibarr:dolibarr:3.1.0:*:*:*:*:*:*:*",
+            deprecated: true,
+            deprecatedBy: [{ cpeName: "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:3.1.0:*:*:*:*:*:*:*" }],
+          },
+        },
+        {
+          cpe: {
+            cpeName: "cpe:2.3:a:dolibarr:dolibarr:3.2.0:*:*:*:*:*:*:*",
+            deprecated: true,
+            deprecatedBy: [{ cpeName: "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:3.2.0:*:*:*:*:*:*:*" }],
+          },
+        },
+      ]),
+      "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm",
+      "pickCpePrefixFromProducts follows deprecatedBy redirect for deprecated CPEs",
+    );
+    assert.equal(
+      pickCpePrefixFromProducts("Zyxel", [
+        { cpe: { cpeName: "cpe:2.3:h:zyxel:p-660hw:1.0:*:*:*:*:*:*:*" } },
+        { cpe: { cpeName: "cpe:2.3:h:zyxel:p-660hw_t3:1.0:*:*:*:*:*:*:*" } },
+      ]),
+      null,
+      "pickCpePrefixFromProducts rejects vendor-only hardware model mismatches",
+    );
+
+    const dynCachePath = path.join(nvdStateDir, "cve-cache", "cpe-prefixes.json");
+    let cpeApiCalls = 0;
+    const dynVms = [];
+    nvdFetch.mock.mockImplementation(async (url) => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname.includes("/cpes/")) {
+        cpeApiCalls += 1;
+        const q = parsed.searchParams.get("keywordSearch") ?? "";
+        if (q === "Dolibarr") {
+          return new Response(
+            JSON.stringify({
+              totalResults: 2,
+              products: [
+                {
+                  cpe: {
+                    cpeName: "cpe:2.3:a:dolibarr:dolibarr:3.1.0:*:*:*:*:*:*:*",
+                    deprecated: true,
+                    deprecatedBy: [{ cpeName: "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:3.1.0:*:*:*:*:*:*:*" }],
+                  },
+                },
+                {
+                  cpe: {
+                    cpeName: "cpe:2.3:a:dolibarr:dolibarr:3.2.0:*:*:*:*:*:*:*",
+                    deprecated: true,
+                    deprecatedBy: [{ cpeName: "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:3.2.0:*:*:*:*:*:*:*" }],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            totalResults: 2,
+            products: [
+              { cpe: { cpeName: "cpe:2.3:h:zyxel:p-660hw:1.0:*:*:*:*:*:*:*" } },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      const vms = parsed.searchParams.get("virtualMatchString") ?? "";
+      if (vms) dynVms.push(vms);
+      return new Response(
+        JSON.stringify({
+          totalResults: 1,
+          vulnerabilities: [
+            {
+              cve: {
+                id: "CVE-2026-142691",
+                descriptions: [{ lang: "en", value: "Dolibarr ERP CRM 8.0.0 through 24.0.4 auth bypass." }],
+                metrics: { cvssMetricV31: [{ cvssData: { baseScore: 8.1, baseSeverity: "HIGH" } }] },
+              },
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const dyn1 = await queryNvd("Dolibarr", "18.0.5", { cpeCachePath: dynCachePath });
+    assert.equal(cpeApiCalls, 1, "first lookup for unlisted product queries NVD /cpes/2.0 once");
+    assert.equal(
+      dynVms[0],
+      "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:18.0.5",
+      "dynamically resolved CPE dispatches virtualMatchString query",
+    );
+    assert.equal(dyn1.results[0]?.id, "CVE-2026-142691");
+    assert.ok(fs.existsSync(dynCachePath), "dynamic CPE prefix cache file is persisted on disk");
+
+    const dyn2Resolved = await resolveDynamicCpe("Dolibarr", "19.0.1", { cachePath: dynCachePath });
+    assert.equal(
+      dyn2Resolved,
+      "cpe:2.3:a:dolibarr:dolibarr_erp\\/crm:19.0.1",
+      "second lookup hits disk cache for newly discovered prefix",
+    );
+    assert.equal(cpeApiCalls, 1, "cached prefix makes 0 extra /cpes/2.0 calls");
+
+    const zyxelRes = await queryNvd("Zyxel", "1.0", { cpeCachePath: dynCachePath });
+    assert.equal(cpeApiCalls, 2, "vendor-only Zyxel checks /cpes/2.0 once");
+    assert.ok(Array.isArray(zyxelRes.results), "vendor-only rejection falls back cleanly to keywordSearch");
   } finally {
     nvdFetch.mock.restore();
     if (savedNvdKey === undefined) delete process.env.NVD_API_KEY;

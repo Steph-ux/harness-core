@@ -2729,6 +2729,125 @@ function executedToolName(obs: {
 const TECH_VERSION_RE =
   /\b(Apache|nginx|OpenResty|WordPress|Elementor|Keycloak|Django|Spring[\s-]?Boot|PHP|Tomcat|Jetty|PostgreSQL|MySQL|MariaDB|Redis|RabbitMQ|MinIO|GLPI|Drupal|Joomla|Laravel|Symfony|jQuery|Bootstrap|Grafana|Zabbix|Jenkins|GitLab|Jira|Confluence|Roundcube|Zimbra|OpenSSH|HAProxy|Traefik|IIS|Express|Next\.js|Nuxt|RouterOS|MikroTik|FortiOS|FortiGate|Cisco[\s-]?IOS|PAN-OS|Junos|UniFi|EdgeOS|pfSense|OPNsense|OpenWrt|ESXi|vCenter|BIG-IP|NetScaler|Ivanti|SonicOS|Synology|QNAP|Proxmox|Dropbear|BusyBox|dnsmasq|phpMyAdmin|OnlyOffice|Nextcloud|OwnCloud|Gitea|Elasticsearch|Kibana|Logstash|Harbor|SonarQube|Nexus|Artifactory|Vault|Consul|Caddy|Envoy|Kong|Varnish|Squid|Exim|Postfix|Dovecot|Samba|ProFTPD|vsftpd|Moodle|Webmin|Portainer|ArgoCD|Metabase|Superset|Airflow|Redmine|cPanel|Plesk)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2})\b/gi;
 
+const TECH_NOISE_NAMES = new Set([
+  "http", "https", "tls", "ssl", "html", "xhtml", "css", "utf", "ipv4", "ipv6",
+  "rfc", "cve", "cvss", "cwe", "tcp", "udp", "sha", "md5", "aes", "rsa",
+  "json", "xml", "yaml", "mozilla", "applewebkit", "chrome", "chromium",
+  "safari", "gecko", "khtml", "edge", "edg", "firefox", "opera", "windows",
+  "win32", "win64", "macintosh", "android", "iphone", "ipad", "ubuntu",
+  "debian", "linux", "unix", "darwin", "centos", "redhat", "fedora", "alpine",
+  "freebsd", "x86_64", "amd64", "arm64", "version", "ver", "release", "build",
+  "api", "port", "host", "status", "code", "size", "bytes", "len", "length",
+  "line", "page", "step", "phase", "stage", "error", "ok", "content", "type",
+  "date", "time", "cache", "control", "accept", "encoding", "language",
+  "origin", "referer", "connection", "keep-alive", "charset", "max-age",
+  "x-ratelimit", "x-request", "x-frame", "x-content", "x-cache", "x-runtime",
+  "x-forwarded", "x-real", "x-correlation", "x-trace", "x-amz", "x-cloud",
+  "x-served", "x-timer",
+]);
+
+/**
+ * Extract `<Product> <version>` strings structurally from HTTP headers, HTML meta
+ * generator tags, Nmap -sV / CPE output, httpx/whatweb tags, SSH banners, typed
+ * technology entities, and common free-text patterns.
+ */
+export function extractTechVersions(
+  text: string,
+  opts: { structuredEntity?: boolean } = {},
+): string[] {
+  if (typeof text !== "string" || !text.trim()) return [];
+  const results = new Map<string, string>();
+  const addMatch = (rawName: string, rawVer: string) => {
+    const name = rawName.trim().replace(/\s+/g, " ");
+    const ver = rawVer.trim().replace(/^v(?=\d)/i, "");
+    if (!name || name.length < 2 || name.length > 40 || /^\d+(?:\.\d+)*$/.test(name)) {
+      return;
+    }
+    if (!/^\d+\.\d+(?:\.\d+){0,2}(?:[a-z]\d*)?$/i.test(ver)) return;
+    const lower = name.toLowerCase();
+    if (TECH_NOISE_NAMES.has(lower) || TECH_NOISE_NAMES.has(`x-${lower}`)) return;
+    const tokens = lower.split(/[^a-z0-9_-]+/).filter(Boolean);
+    if (!tokens.length || tokens.every((t) => TECH_NOISE_NAMES.has(t) || /^\d+$/.test(t))) {
+      return;
+    }
+    const key = `${lower} ${ver.toLowerCase()}`;
+    if (!results.has(key)) results.set(key, `${name} ${ver}`);
+  };
+
+  if (opts.structuredEntity) {
+    const entityRe =
+      /([A-Za-z][A-Za-z0-9._+-]{1,35}(?:\s+[A-Za-z][A-Za-z0-9._+-]{1,20})?)\s*[/:\s_-]\s*v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\b/g;
+    for (const m of text.matchAll(entityRe)) {
+      addMatch(m[1], m[2]);
+    }
+  }
+
+  // 1a. Standard HTTP fingerprint headers (Server, X-Powered-By, X-Generator)
+  for (const hm of text.matchAll(/^(?:Server|X-Powered-By|X-Generator)\s*:\s*([^\r\n]{2,200})/gim)) {
+    const val = hm[1];
+    for (const pm of val.matchAll(/\b([A-Za-z][A-Za-z0-9._+-]{1,30})[\s/:]+v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\b/g)) {
+      addMatch(pm[1], pm[2]);
+    }
+  }
+
+  // 1b. Product-specific version headers (e.g. X-Jenkins: 2.555.2, X-Odoo-Version: 17.0)
+  for (const xh of text.matchAll(
+    /^X-([A-Za-z][A-Za-z0-9_-]{1,28}?)(?:-Version)?\s*:\s*v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)(?:\s|$|;)/gim,
+  )) {
+    addMatch(xh[1], xh[2]);
+  }
+
+  // 2. HTML <meta name="generator" content="Product 1.2.3"> (both attribute orders)
+  const metaPatterns = [
+    /<meta\b[^>]*name=["']generator["'][^>]*content=["']([^"']{2,80})["']/gi,
+    /<meta\b[^>]*content=["']([^"']{2,80})["'][^>]*name=["']generator["']/gi,
+  ];
+  for (const mre of metaPatterns) {
+    for (const mm of text.matchAll(mre)) {
+      for (const gm of mm[1].matchAll(
+        /([A-Za-z][A-Za-z0-9._+-]{1,30}(?:\s+[A-Za-z][A-Za-z0-9._+-]{1,20})?)[\s/]+v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\b/g,
+      )) {
+        addMatch(gm[1], gm[2]);
+      }
+    }
+  }
+
+  // 3a. Nmap -sV open-port service lines
+  for (const nm of text.matchAll(
+    /^\s*\d+\/(?:tcp|udp)\s+open\s+\S+\s+([A-Za-z][A-Za-z0-9._+-]{1,28}(?:\s+[A-Za-z][A-Za-z0-9._+-]{1,20})?)\s+v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\b/gm,
+  )) {
+    addMatch(nm[1], nm[2]);
+  }
+
+  // 3b. CPE URIs (Nmap cpe:/a:vendor:product:ver or cpe:2.3:a:vendor:product:ver)
+  for (const cm of text.matchAll(
+    /\bcpe:(?:\/[ao]:|2\.3:[ao]:)([a-z0-9._-]+):([a-z0-9._\\/-]+):(\d+\.\d+(?:\.\d+){0,2}(?:[a-z]\d*)?)/gi,
+  )) {
+    const cleanProd = cm[2].replace(/\\\//g, "/").replace(/_/g, " ");
+    addMatch(cleanProd, cm[3]);
+  }
+
+  // 4. httpx -td ([Product:1.2.3]) & whatweb (Product[1.2.3]) tags
+  for (const hx of text.matchAll(/\[([A-Za-z][A-Za-z0-9._ -]{1,30}):v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\]/g)) {
+    addMatch(hx[1], hx[2]);
+  }
+  for (const ww of text.matchAll(/\b([A-Za-z][A-Za-z0-9._-]{1,30})\[v?(\d+\.\d+(?:\.\d+){0,2}(?:p\d+)?)\]/g)) {
+    addMatch(ww[1], ww[2]);
+  }
+
+  // 5. SSH banners (SSH-2.0-Product_1.2.3)
+  for (const sb of text.matchAll(/\bSSH-2\.0-([A-Za-z][A-Za-z0-9-]{1,30})[_-]v?(\d+\.\d+(?:\.\d+)*(?:p\d+)?)\b/gi)) {
+    addMatch(sb[1], sb[2]);
+  }
+
+  // 6. Free-text fallback regex
+  for (const fm of text.matchAll(TECH_VERSION_RE)) {
+    addMatch(fm[1], fm[2]);
+  }
+
+  return [...results.values()];
+}
+
 const PAYMENT_SURFACE_RE =
   /\b(?:payment|paiement|checkout|billing|facture|mafacture|encaisse\w*|wallet|homecash|abonnement|subscription|stripe|fedapay|kkiapay|cinetpay|paypal|mobile[-_ ]?money|momo|cart|panier|coupon|promo[-_ ]?code|credit[-_ ]?balance|pro[-_ ]?plan)\b/i;
 
@@ -3038,12 +3157,10 @@ export function assembleInvestigation(opts: {
 
     if (!isDraftOrLedger && outText) {
       const scanOut = outText.slice(0, 4000);
-      for (const m of scanOut.matchAll(TECH_VERSION_RE)) {
-        const techName = m[1].replace(/\s+/g, " ");
-        const ver = m[2];
-        const key = `${techName.toLowerCase()} ${ver}`;
+      for (const tv of extractTechVersions(scanOut)) {
+        const key = tv.toLowerCase();
         if (!detectedTechMap.has(key) && detectedTechMap.size < 12) {
-          detectedTechMap.set(key, `${techName} ${ver}`);
+          detectedTechMap.set(key, tv);
         }
       }
       if (PARAMETERIZED_SURFACE_RE.test(scanOut) || PARAMETERIZED_SURFACE_RE.test(inpText.slice(0, 1000))) {
@@ -3077,10 +3194,10 @@ export function assembleInvestigation(opts: {
     if (etype === "host") resolvedHostCount += 1;
     if (etype === "url") probedHostCount += 1;
     if (etype === "technology" || etype === "service") {
-      for (const m of combined.matchAll(TECH_VERSION_RE)) {
-        const key = `${m[1].toLowerCase()} ${m[2]}`;
+      for (const tv of extractTechVersions(combined, { structuredEntity: true })) {
+        const key = tv.toLowerCase();
         if (!detectedTechMap.has(key) && detectedTechMap.size < 12) {
-          detectedTechMap.set(key, `${m[1]} ${m[2]}`);
+          detectedTechMap.set(key, tv);
         }
       }
     }

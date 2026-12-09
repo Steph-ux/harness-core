@@ -29,6 +29,7 @@ module.exports = async ({ assert, jiti }) => {
     surfacesFromTasks,
     taskCoverageSummary,
     mergedCoverageSummary,
+    extractTechVersions,
   } = inv;
   const { closingGate } = jiti(path.join(CORE, "src", "capsule.ts"));
   const { detectPhase } = jiti(path.join(CORE, "src", "phases.ts"));
@@ -1878,6 +1879,74 @@ module.exports = async ({ assert, jiti }) => {
     repeatedCveSignals.find((s) => s.kind === "tool-loop")?.severity,
     "critical",
     "5 cyber_cve calls on the same technology still trigger critical tool-loop",
+  );
+
+  // Structural tech/version extraction covers arbitrary unlisted products while filtering noise
+  const headerExtracted = extractTechVersions(
+    [
+      "HTTP/1.1 200 OK",
+      "Server: CustomEdge/4.2.1 (Ubuntu)",
+      "X-Powered-By: Phusion Passenger 6.0.19",
+      "X-Odoo-Version: 17.0",
+      "X-RateLimit: 100.0",
+      "User-Agent: Mozilla/5.0 Chrome/124.0.0.0",
+    ].join("\n"),
+  );
+  assert.ok(headerExtracted.includes("CustomEdge 4.2.1"), "Server header yields unwhitelisted product");
+  assert.ok(headerExtracted.includes("Passenger 6.0.19"), "X-Powered-By yields product version");
+  assert.ok(headerExtracted.includes("Odoo 17.0"), "X-Odoo-Version yields Odoo 17.0");
+  assert.equal(
+    headerExtracted.some((t) => /^(?:HTTP|Mozilla|Chrome|Ubuntu|X-RateLimit)\b/i.test(t)),
+    false,
+    "noise tokens HTTP/Mozilla/Chrome/Ubuntu/X-RateLimit are filtered out",
+  );
+
+  const metaExtracted = extractTechVersions(
+    '<meta name="generator" content="PrestaShop 8.1.2" /><meta content="Backdrop CMS 1.27.1" name="generator">',
+  );
+  assert.ok(metaExtracted.includes("PrestaShop 8.1.2"), "meta generator yields PrestaShop 8.1.2");
+  assert.ok(metaExtracted.includes("Backdrop CMS 1.27.1"), "reversed meta generator yields multi-word product");
+
+  const scannerExtracted = extractTechVersions(
+    [
+      "8069/tcp open  http    Odoo 17.0",
+      "Service Info: CPE: cpe:/a:cacti:cacti:1.2.26",
+      "https://app.example.test [200] [Dolibarr:18.0.5] Matomo[5.0.3]",
+      "SSH-2.0-dropbear_2022.83",
+    ].join("\n"),
+  );
+  assert.ok(scannerExtracted.some((t) => t.toLowerCase() === "odoo 17.0"), "nmap -sV line yields Odoo 17.0");
+  assert.ok(scannerExtracted.some((t) => t.toLowerCase() === "cacti 1.2.26"), "nmap cpe:/ yields cacti 1.2.26");
+  assert.ok(scannerExtracted.some((t) => t.toLowerCase() === "dolibarr 18.0.5"), "httpx -td yields Dolibarr 18.0.5");
+  assert.ok(scannerExtracted.some((t) => t.toLowerCase() === "matomo 5.0.3"), "whatweb yields Matomo 5.0.3");
+  assert.ok(scannerExtracted.some((t) => t.toLowerCase() === "dropbear 2022.83"), "SSH banner yields dropbear 2022.83");
+
+  // Unwhitelisted typed technology entities automatically trigger mandatory CVE CHECK
+  const unlistedEntityState = assembleInvestigation({
+    observations: Array.from({ length: 8 }, (_, i) => ({
+      tool: "curl",
+      hash: `unl-${i}`,
+      success: true,
+      timestamp: new Date(nowMs - (10 - i) * 1000).toISOString(),
+      input: { url: "https://erp.example.test/" },
+      output: "HTTP/1.1 200 OK",
+    })),
+    tasks: [],
+    hypotheses: [],
+    entities: [
+      { type: "technology", key: "Dolibarr 18.0.5", label: "Dolibarr 18.0.5" },
+      { type: "technology", key: "UnknownERP 3.4.2", label: "UnknownERP 3.4.2" },
+    ],
+    coverage: mkCov(),
+    nowMs,
+  });
+  const unlistedCveDir = directives(unlistedEntityState).find((d) => d.text.includes("CVE CHECK:"));
+  assert.ok(
+    unlistedCveDir &&
+      unlistedCveDir.priority === "mandatory" &&
+      unlistedCveDir.text.includes("Dolibarr 18.0.5") &&
+      unlistedCveDir.text.includes("UnknownERP 3.4.2"),
+    "unwhitelisted typed technology entities trigger mandatory CVE CHECK",
   );
 
   fs.rmSync(ws, { recursive: true, force: true });
