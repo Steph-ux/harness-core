@@ -33,11 +33,11 @@ database, so a test can hand it a stub and a host can hand it the real store.
 | `paths.ts` | Resolves `HARNESS_HOME` and `HARNESS_STATE_ROOT` outside host directories so stores outlive hosts |
 | `observation-id.ts` | Derives deterministic observation IDs from `[sessionId, toolCallId]` using a prefix-free JSON hash |
 | `store.ts` | SQLite knowledge store: transactional writes, immutable observations, scope isolation, and operator-rule authority over learned facts |
-| `platform-store.ts` | Transactional engagement ledger: ordered stages, scope approval gates, independent finding verification with distinct negative controls, FTS search, and secret redaction |
-| `tasks.ts` | Locked read-modify-write task tree with stale-lock recovery, bounded depth, dependency validation, reason-required blocks, and successful-evidence closure |
+| `platform-store.ts` | Transactional engagement ledger: ordered stages, scope approval gates, independent finding verification with distinct negative controls, the domain tool gate on `createFinding`, FTS search, and secret redaction |
+| `tasks.ts` | Locked read-modify-write task tree with stale-lock recovery, bounded depth, dependency validation, reason-required blocks, successful-evidence closure, and the close-time coverage/depth gate (`coverageCloseReason`) |
 | `engagement-workflow.ts` | Immutable typed artifacts with alias-safe root confinement, versioned report snapshots, reviewed-before-restitution, post-restitution two-process cleanup (with retry/supersede), and bounded capitalization |
 | `investigation.ts` | Pure signal functions (excluding `cyber_process` non-`read` actions from stagnation), hypothesis confirmation with distinct negative controls, non-blank block reasons, locked `InvestigationStore`, and `investigationBlock` formatting |
-| `phases.ts` | Tool-derived offensive phase detection, transition directives, surface attack vectors, and the unconditional Counter-Logic Gauntlet |
+| `phases.ts` | Tool-derived offensive phase detection, transition directives, surface attack vectors, the unconditional Counter-Logic Gauntlet, and `findingToolGateReason` (the tool evidence a finding's domain requires) |
 | `capsule.ts` | Derives session continuity (`capsule`) with deduplicated observations and evaluates `closingGate` blockers from store state alone |
 | `context.ts` | Selects operator rules under `operatorBudget` (foundational discipline ahead of target/dated keys) and separates learned knowledge |
 | `skills.ts` | Locked learned-method lifecycle (`SkillUpdater`): 2-session and ≥0.75 confidence activation, deactivation on failure, idle archiving (including `global`), and identifier-free global promotion |

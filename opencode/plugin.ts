@@ -288,7 +288,7 @@ export default {
     const { KnowledgeStore } = await importFresh(
       path.join(coreRoot(), "src", "store.ts"),
     );
-    const { TaskStore } = await importFresh(
+    const { TaskStore, coverageCloseReason } = await importFresh(
       path.join(coreRoot(), "src", "tasks.ts"),
     );
     const { observationId } = await importFresh(
@@ -1089,6 +1089,12 @@ export default {
       const text = requestText(event);
       if (text) requestBySession.set(event.sessionID, text);
     });
+    // Keep couverture.md/.ctd fresh during long execution bursts: the tree and
+    // asset inventory move as recon runs, but the files only synced on an
+    // explicit cyber_tasks call, so the operator's TODO went stale. Re-export
+    // the active mission's map at most once per interval, best-effort.
+    const coverageSyncAt = new Map<string, number>();
+    const COVERAGE_SYNC_MS = 60_000;
     await ctx.session.hook("context", async (event: any) => {
       if (!Array.isArray(event.system)) return;
       const scope = await scopeOf(event.sessionID);
@@ -1169,6 +1175,53 @@ export default {
           }
         } catch {
           /* Platform findings are advisory here; do not block context build. */
+        }
+        // A critical or high finding is surfaced to the operator on every turn
+        // until it is disproven, with a directive to state it now — a severe
+        // result must never sit silently in the ledger.
+        try {
+          const severe = allMissionFindings.filter(
+            (f: any) =>
+              (f?.severity === "critical" || f?.severity === "high") &&
+              f?.status !== "disproven",
+          );
+          const CRITICAL_MARKER = "Critical findings.";
+          const existingCritical = event.system.findIndex(
+            (block: any) =>
+              typeof block?.text === "string" &&
+              block.text.startsWith(CRITICAL_MARKER),
+          );
+          if (existingCritical >= 0) event.system.splice(existingCritical, 1);
+          if (severe.length) {
+            const lines = severe
+              .slice(0, 10)
+              .map(
+                (f: any) =>
+                  `- [${String(f.severity).toUpperCase()}] ${f.id} ${f.title} (${f.status})`,
+              )
+              .join("\n");
+            const block = `${CRITICAL_MARKER} ${severe.length} high/critical finding(s) in this engagement. Tell the operator now, in your reply, with id and severity — do not wait for the report:\n${lines}`;
+            event.system.splice(1, 0, { type: "text", text: block });
+            knowledge.audit(scope, "finding.critical.surfaced", {
+              sessionID: event.sessionID,
+              findingIds: severe.slice(0, 10).map((f: any) => f.id),
+            });
+          }
+        } catch {
+          /* The alert is best-effort; it must not hold the turn. */
+        }
+        // Refresh the coverage map so the operator's TODO reflects the current
+        // tree and asset inventory even across long tool-only bursts.
+        if (mission) {
+          const lastSync = coverageSyncAt.get(event.sessionID) ?? 0;
+          if (Date.now() - lastSync > COVERAGE_SYNC_MS) {
+            coverageSyncAt.set(event.sessionID, Date.now());
+            try {
+              exportCoverageMaps({ platform, taskStore }, scope, mission);
+            } catch {
+              /* Best-effort; an explicit cyber_tasks export surfaces errors. */
+            }
+          }
         }
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
@@ -2749,6 +2802,11 @@ export default {
               description:
                 "Why validation/mission must be reopened or why the engagement is closed.",
             },
+            override: {
+              type: "boolean",
+              description:
+                "For close only: close despite an incomplete coverage tree (unaddressed leaves, a branch blocked on a tool failure, or a generic step never deepened). The written reason is still required and must justify the override.",
+            },
             node: {
               type: "string",
               description:
@@ -2974,6 +3032,13 @@ export default {
             // visible as they are.
             if (!input.reason?.trim())
               throw new Error("Closing an engagement needs a written reason");
+            const covReason = coverageCloseReason(
+              taskStore.list(scope, id),
+              platform.entityCount(scope),
+              Object.values(COVERAGE_PROFILES).flatMap((p: any) => p.steps),
+              { override: input.override === true },
+            );
+            if (covReason) throw new Error(covReason);
             await assertOperatorDecision(ctx, context, `close:${id}`);
             return {
               content: JSON.stringify(platform.closeMission(scope, id, input.reason)),

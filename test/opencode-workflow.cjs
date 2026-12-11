@@ -59,6 +59,19 @@ module.exports = async ({ assert, jiti, skip }) => {
       timestamp: new Date().toISOString(),
     });
   };
+  const obsTool = (id, tool, input, output, sessionId = "ses_original") => {
+    session(sessionId);
+    return store.recordObservation({
+      id,
+      sessionId,
+      scope,
+      tool,
+      input,
+      output,
+      success: true,
+      timestamp: new Date().toISOString(),
+    });
+  };
   const finish = (m, node, role, evidence, findingIds = []) => {
     const lease = platform.claim(scope, m.id, node, role, findingIds);
     return platform.finish(scope, m.id, node, lease, [
@@ -1170,6 +1183,72 @@ module.exports = async ({ assert, jiti, skip }) => {
         ]),
       /cannot be verified because it lacks sources, negative-control check/,
       "verificationPayload fails fast with exact missing prerequisites instead of only failing later in verifyFinding",
+    );
+
+    // Domain tool gate: a reverse-engineering claim on a binary target proven
+    // with raw shell alone is refused; the same claim backed by a disassembler
+    // observation is accepted; a web claim proven by curl is accepted.
+    const gateProposal = (repro, neg) => ({
+      missionId: m.id,
+      title: "Gate domaine",
+      severity: "high",
+      description: "Affirmation de domaine couvert.",
+      limitations: "Banc local.",
+      evidence: [repro.id, neg.id],
+      sources: [],
+      checks: [
+        { observationId: repro.id, contains: "REPRO", purpose: "reproduction" },
+        { observationId: neg.id, contains: "TEMOIN", purpose: "negative-control" },
+      ],
+    });
+    const reShellRepro = obsTool(
+      "obs-gate-re-shell",
+      "shell",
+      { command: "cat /opt/app/lib/libtarget.so" },
+      "REPRO ELF 64-bit LSB shared object libtarget.so",
+    );
+    const reNeg = obsTool(
+      "obs-gate-re-neg",
+      "shell",
+      { command: "true" },
+      "TEMOIN rien observe",
+    );
+    assert.throws(
+      () => platform.createFinding(scope, gateProposal(reShellRepro, reNeg)),
+      /reverse-engineering finding on a binary target/,
+      "a binary finding proven with raw shell only is refused",
+    );
+    const reToolRepro = obsTool(
+      "obs-gate-re-tool",
+      "mcp__rea__procedure_pseudo_code",
+      { binary: "/opt/app/lib/libtarget.so" },
+      "REPRO decompiled libtarget.so pseudo-code of the vulnerable routine",
+    );
+    const reToolNeg = obsTool(
+      "obs-gate-re-tool-neg",
+      "mcp__rea__procedure_pseudo_code",
+      { binary: "/bin/true" },
+      "TEMOIN benign routine, no sink",
+    );
+    assert.ok(
+      platform.createFinding(scope, gateProposal(reToolRepro, reToolNeg)).id,
+      "a binary finding backed by a disassembler observation is accepted",
+    );
+    const webCurlRepro = obsTool(
+      "obs-gate-web-curl",
+      "shell",
+      { command: "curl -i https://target.example/api/user/1" },
+      "REPRO HTTP/1.1 200 OK leaked another user's record",
+    );
+    const webCurlNeg = obsTool(
+      "obs-gate-web-neg",
+      "shell",
+      { command: "curl -i https://target.example/api/user/own" },
+      "TEMOIN HTTP/1.1 200 OK own record only",
+    );
+    assert.ok(
+      platform.createFinding(scope, gateProposal(webCurlRepro, webCurlNeg)).id,
+      "a web finding proven with curl over https is accepted (curl counts)",
     );
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;

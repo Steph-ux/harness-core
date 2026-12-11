@@ -133,6 +133,76 @@ export function taskAddressed(task: Task): boolean {
   );
 }
 
+// A blocked leaf that attests no target exists in this engagement addresses the
+// branch; a block that only records a tool or service failure does not — the
+// branch must be reached another way before the mission can close.
+const BLOCK_OUT_OF_SCOPE_RE =
+  /hors[\s-]?p[ée]rim[èe]tre|pas de cible|aucune cible|sans objet|non concern[ée]|out[\s-]?of[\s-]?scope|not in scope|no (?:such )?(?:target|asset)/i;
+const BLOCK_TOOL_FAILURE_RE =
+  /[ée]choue|[ée]chec|\bfails?\b|\bfailed\b|indisponible|unavailable|time?d?\s?out|\bcrash|unreachable|connection refused|n['’]a pas [ée]t[ée] remplac/i;
+
+/** Whether a blocked leaf's reason addresses coverage (out-of-scope) or not
+ *  (a tool/service failure, which must be worked around first). */
+export function blockedLeafAddresses(reason?: string): boolean {
+  const r = String(reason ?? "").trim();
+  if (r.length < 10) return false;
+  if (BLOCK_OUT_OF_SCOPE_RE.test(r)) return true;
+  if (BLOCK_TOOL_FAILURE_RE.test(r)) return false;
+  return true;
+}
+
+/**
+ * The refusal reason for closing a mission whose coverage tree is incomplete:
+ * a leaf neither closed with proof nor blocked out-of-scope, or a generic
+ * profile step resting on a single observation while many assets are
+ * inventoried (never deepened). Null when the tree is empty, the depth floor is
+ * not reached, or the operator passes an explicit override — closing stays an
+ * operator decision, the gate only refuses a silent surface pass.
+ */
+export function coverageCloseReason(
+  tasks: readonly Task[],
+  assetCount: number,
+  profileSteps: readonly string[],
+  opts: { depthAssetThreshold?: number; override?: boolean } = {},
+): string | null {
+  if (opts.override || !tasks.length) return null;
+  const threshold = opts.depthAssetThreshold ?? 20;
+  const childCount = new Map<string, number>();
+  for (const t of tasks)
+    if (t.parentId)
+      childCount.set(t.parentId, (childCount.get(t.parentId) ?? 0) + 1);
+  const isLeaf = (t: Task) => !childCount.get(t.id);
+  const addressed = (t: Task) =>
+    t.status === "completed"
+      ? Boolean(t.evidence?.length)
+      : t.status === "blocked"
+        ? blockedLeafAddresses(t.reason)
+        : false;
+
+  const bad = tasks.filter((t) => isLeaf(t) && !addressed(t));
+  if (bad.length)
+    return `Coverage is incomplete: ${bad.length} leaf task(s) neither closed with proof nor blocked out-of-scope (e.g. "${bad[0].title}"${
+      bad[0].status === "blocked"
+        ? " — blocked on a tool/service failure; reach it another way"
+        : ""
+    }). Address or re-scope them, or close with an explicit override.`;
+
+  if (assetCount >= threshold) {
+    const thin = tasks.filter(
+      (t) =>
+        isLeaf(t) &&
+        (t.evidence?.length ?? 0) <= 1 &&
+        profileSteps.some((s) => {
+          const step = s.trim().toLowerCase();
+          return step.length > 0 && t.title.trim().toLowerCase().includes(step);
+        }),
+    );
+    if (thin.length)
+      return `Coverage was never deepened: ${assetCount} assets inventoried but ${thin.length} generic step(s) (e.g. "${thin[0].title}") rest on a single observation with no per-asset or per-vector branch. Deepen with cyber_tasks add parent=<id>, or close with an explicit override.`;
+  }
+  return null;
+}
+
 export class TaskStore {
   constructor(private stateRoot: string) {
     fs.mkdirSync(stateRoot, { recursive: true });

@@ -1014,6 +1014,80 @@ module.exports = async ({ assert, jiti }) => {
     } finally {
       if (typeof unload === "function") unload();
     }
+
+    // Coverage close gate: a pure predicate over the tree + asset count.
+    const { coverageCloseReason, blockedLeafAddresses } = jiti(
+      path.join(CORE, "src", "tasks.ts"),
+    );
+    const mkLeaf = (over) => ({
+      id: over.id ?? "t1",
+      title: over.title ?? "step",
+      status: over.status ?? "pending",
+      dependsOn: [],
+      ...over,
+    });
+    const steps = ["reconnaissance, osint, dns and attack surface mapping"];
+    assert.equal(
+      coverageCloseReason([], 0, steps),
+      null,
+      "an empty tree never blocks closing",
+    );
+    assert.match(
+      coverageCloseReason([mkLeaf({ status: "pending", title: "open work" })], 0, steps),
+      /Coverage is incomplete/,
+      "a pending leaf refuses closing",
+    );
+    assert.equal(
+      coverageCloseReason([mkLeaf({ status: "blocked", reason: "Aucune cible correspondante dans ce mandat" })],
+        0,
+        steps,
+      ),
+      null,
+      "a leaf blocked out-of-scope addresses coverage",
+    );
+    assert.match(
+      coverageCloseReason([mkLeaf({ status: "blocked", reason: "l'appel Ghidra MCP get_program_info échoue" })],
+        0,
+        steps,
+      ),
+      /tool\/service failure/,
+      "a leaf blocked on a tool failure refuses closing",
+    );
+    assert.equal(blockedLeafAddresses("hors périmètre, pas de cible"), true);
+    assert.equal(blockedLeafAddresses("le service est indisponible"), false);
+    // Depth gate: a thin generic step with many assets refuses; deepened passes.
+    const thinGeneric = [
+      mkLeaf({
+        id: "g1",
+        title: "Reconnaissance, OSINT, DNS and attack surface mapping",
+        status: "completed",
+        evidence: ["obs-" + "a".repeat(32)],
+      }),
+    ];
+    assert.match(
+      coverageCloseReason(thinGeneric, 30, steps),
+      /never deepened/,
+      "a single-obs generic step with 30 assets refuses closing",
+    );
+    assert.equal(
+      coverageCloseReason(thinGeneric, 5, steps),
+      null,
+      "below the asset threshold the depth gate stays silent",
+    );
+    const deepened = [
+      mkLeaf({ id: "g1", title: "Reconnaissance, OSINT, DNS and attack surface mapping", status: "completed", evidence: ["obs-" + "a".repeat(32)] }),
+      mkLeaf({ id: "c1", parentId: "g1", title: "host-a", status: "completed", evidence: ["obs-" + "b".repeat(32)] }),
+    ];
+    assert.equal(
+      coverageCloseReason(deepened, 30, steps),
+      null,
+      "a generic step deepened with an addressed child passes the depth gate",
+    );
+    assert.equal(
+      coverageCloseReason(thinGeneric, 30, steps, { override: true }),
+      null,
+      "an explicit override closes despite incomplete coverage",
+    );
   } finally {
     platform.close();
     store.close();
