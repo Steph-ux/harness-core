@@ -609,3 +609,20 @@ sat silently in the ledger until the report stage. Surfacing both on the turn
 removes the dependence on the model remembering to do it.
 **Cost.** A throttled file write per active session per minute, and one extra
 injected block when severe findings exist.
+
+## 2026-12-11 — A dead MCP backend is started, not abandoned
+
+**Decision.** When an MCP tool fails because its server is not running, the host
+matches the failure against operator-written specs (`state/service-specs.json`)
+and starts the service detached, then injects a one-shot directive to retry the
+tool. The core carries only host-neutral helpers (`service-specs.ts`:
+`parseServiceSpecs`, `matchServiceSpec`, `serviceLaunchAllowed`); the launch
+commands, ports and error patterns live in the operator's config, never in src/.
+A matched launch respects a per-service cooldown; an absent config is inert.
+**Why.** The behaviour was the model's to improvise and it was inconsistent — one
+session fought through a closed Burp while another abandoned Ghidra as a blocked
+branch. The service launch (the part the model kept failing to do) is now
+deterministic; the retry stays the model's call but its blocker is removed.
+**Cost.** The operator maintains the spec file for their machine, and the host
+cannot auto-retry the call itself (the plugin API observes a result but cannot
+re-issue an MCP call), so a one-turn nudge stands in for an in-place retry.

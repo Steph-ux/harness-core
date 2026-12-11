@@ -1250,6 +1250,44 @@ module.exports = async ({ assert, jiti, skip }) => {
       platform.createFinding(scope, gateProposal(webCurlRepro, webCurlNeg)).id,
       "a web finding proven with curl over https is accepted (curl counts)",
     );
+
+    // Backing-service autostart: a failed MCP call whose error matches an
+    // operator spec starts the service and nudges a retry on the next turn.
+    fs.writeFileSync(
+      path.join(state, "service-specs.json"),
+      JSON.stringify([
+        {
+          id: "burp",
+          toolMatch: "(?:^|__)burp",
+          errorMatch: "control_unavailable",
+          launch: ["true"],
+        },
+      ]),
+    );
+    await fixture.hooks.get("execute.after")({
+      tool: "mcp__burp__burp_project",
+      sessionID: "ses_original",
+      id: "burp-health-fail",
+      input: { action: "health" },
+      status: "error",
+      error: { message: '{"ok": false, "error": "control_unavailable"}' },
+    });
+    const svcEvent = fixture.contextEvent({ sessionID: "ses_original" });
+    await fixture.hooks.get("context")(svcEvent);
+    const retryBlock = svcEvent.system.find(
+      (b) => typeof b?.text === "string" && b.text.startsWith("Service started."),
+    );
+    assert.ok(retryBlock, "a failed MCP call with a matching spec injects a retry directive");
+    assert.match(retryBlock.text, /burp/, "the retry directive names the started service");
+    assert.match(retryBlock.text, /retry mcp__burp__burp_project/, "the retry directive names the tool to retry");
+    // Shown once: a following turn no longer carries it.
+    const svcEvent2 = fixture.contextEvent({ sessionID: "ses_original" });
+    await fixture.hooks.get("context")(svcEvent2);
+    assert.equal(
+      svcEvent2.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Service started.")),
+      false,
+      "the retry directive is injected once, not every turn",
+    );
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
     else process.env.HARNESS_TOOL_HOME = savedToolHome;
