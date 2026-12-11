@@ -643,3 +643,22 @@ without editing code or config.
 **Cost.** The first launch still leans on the generic default (a recipe cannot be
 learned before it has worked once), and the defaults list must grow as new tools
 earn a plausible generic launch.
+
+## 2026-12-11 — A mission's assets are its sessions', not the whole scope's
+
+**Decision.** In a scope shared by many engagements (the operator stays in one
+working directory and the model drives each mission), a mission's asset
+inventory and the coverage depth gate count only entities whose observations
+come from that mission's own bound sessions (`sessionsForMission` →
+`observationIdsForSessions`, cut off at the mission's creation when prior
+missions share the scope). Time-based inclusion survives only as a startup
+fallback when the mission has no observations yet.
+**Why.** Entities and observations carry no mission column, so the inventory had
+filtered by a loose "updated since the mission started" heuristic that re-admitted
+another engagement's assets active in the same window — a mission's map listed
+other targets' hosts and domains, and the new depth gate would have counted them.
+Keying on the mission's session set isolates per mission without changing the
+operator's single-directory workflow or the directory-derived scope.
+**Cost.** A closed mission loses its session bindings, so the filter applies to
+active or resumed missions (exactly when the inventory and gate are used); the
+per-type entity query cap (200) still bounds very large inventories.

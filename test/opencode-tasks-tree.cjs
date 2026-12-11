@@ -1088,6 +1088,37 @@ module.exports = async ({ assert, jiti }) => {
       null,
       "an explicit override closes despite incomplete coverage",
     );
+
+    // Mission-isolated asset inventory within one shared scope: an entity from
+    // mission A's session must not appear in mission B's inventory, and vice
+    // versa — this is what makes a single working directory isolate per mission.
+    const { collectMissionEntities } = jiti(
+      path.join(CORE, "opencode", "ledger-tools.ts"),
+    );
+    const mIsoA = platform.createMission(scope, "Iso A", "Local fixtures only");
+    const mIsoB = platform.createMission(scope, "Iso B", "Local fixtures only");
+    platform.bindSessionMission(scope, "ses-isoA", mIsoA.id);
+    platform.bindSessionMission(scope, "ses-isoB", mIsoB.id);
+    const after = new Date(Date.now() + 1000).toISOString();
+    for (const sid of ["ses-isoA", "ses-isoB"]) {
+      store.upsertSession({ id: sid, scope, cwd: workspace, status: "active", updatedAt: after });
+    }
+    const obsIsoA = store.recordObservation({
+      id: "obs-iso-a", sessionId: "ses-isoA", scope, tool: "shell", input: {},
+      output: "host A discovered", success: true, timestamp: after,
+    });
+    const obsIsoB = store.recordObservation({
+      id: "obs-iso-b", sessionId: "ses-isoB", scope, tool: "shell", input: {},
+      output: "host B discovered", success: true, timestamp: after,
+    });
+    platform.upsertEntity(scope, { type: "host", key: "a.iso.test", observationIds: [obsIsoA.id] });
+    platform.upsertEntity(scope, { type: "host", key: "b.iso.test", observationIds: [obsIsoB.id] });
+    const invA = collectMissionEntities({ platform, knowledge: store }, scope, mIsoA, "ses-isoA").map((e) => e.key);
+    const invB = collectMissionEntities({ platform, knowledge: store }, scope, mIsoB, "ses-isoB").map((e) => e.key);
+    assert.ok(invA.includes("a.iso.test"), "mission A inventory holds its own asset");
+    assert.equal(invA.includes("b.iso.test"), false, "mission A inventory excludes mission B's asset");
+    assert.ok(invB.includes("b.iso.test"), "mission B inventory holds its own asset");
+    assert.equal(invB.includes("a.iso.test"), false, "mission B inventory excludes mission A's asset");
   } finally {
     platform.close();
     store.close();

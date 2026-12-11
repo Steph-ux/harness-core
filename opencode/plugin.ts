@@ -2177,9 +2177,12 @@ export default {
     const { addWorkflowTools } = await importFresh(
       path.join(coreRoot(), "opencode", "workflow-tools.ts"),
     );
-    const { addLedgerTools, exportCoverageMaps, seedCoverageProfile } = await importFresh(
-      path.join(coreRoot(), "opencode", "ledger-tools.ts"),
-    );
+    const {
+      addLedgerTools,
+      exportCoverageMaps,
+      seedCoverageProfile,
+      collectMissionEntities,
+    } = await importFresh(path.join(coreRoot(), "opencode", "ledger-tools.ts"));
     const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await importFresh(
       path.join(coreRoot(), "opencode", "task-rpc-contract.ts"),
     );
@@ -3226,9 +3229,23 @@ export default {
             // visible as they are.
             if (!input.reason?.trim())
               throw new Error("Closing an engagement needs a written reason");
+            // Count only this mission's own assets (not the whole shared
+            // scope), so the depth gate matches the mission's coverage map.
+            let missionAssetCount = 0;
+            try {
+              const closingMission = platform.mission(scope, id);
+              missionAssetCount = collectMissionEntities(
+                { platform, knowledge, ensureSession },
+                scope,
+                closingMission,
+                context.sessionID,
+              ).length;
+            } catch {
+              missionAssetCount = 0;
+            }
             const covReason = coverageCloseReason(
               taskStore.list(scope, id),
-              platform.entityCount(scope),
+              missionAssetCount,
               Object.values(COVERAGE_PROFILES).flatMap((p: any) => p.steps),
               { override: input.override === true },
             );

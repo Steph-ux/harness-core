@@ -424,6 +424,39 @@ export class KnowledgeStore implements StorePort {
       .map((row) => this.observation(row));
   }
   /**
+   * The ids of every observation produced by the given sessions in a scope.
+   * Ids only, so there is no sliding-window limit: it is the authoritative set
+   * for deciding which entities belong to a mission (via its bound sessions).
+   */
+  observationIdsForSessions(
+    scope: string,
+    sessionIds: readonly string[],
+    sinceIso?: string,
+  ): Set<string> {
+    this.open();
+    scopeCheck(scope);
+    const out = new Set<string>();
+    const ids = [...new Set(sessionIds)].filter(
+      (s) => typeof s === "string" && s,
+    );
+    if (!ids.length) return out;
+    // A cutoff keeps a session's work from before a mission switch out of the
+    // new mission, so the same session serving two missions does not leak.
+    const since = typeof sinceIso === "string" && sinceIso ? sinceIso : "";
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const slice = ids.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT id FROM observations WHERE scope=? AND session_id IN (${placeholders}) AND (?='' OR timestamp >= ?)`,
+        )
+        .all(scope, ...slice, since, since) as { id: string }[];
+      for (const row of rows) out.add(String(row.id));
+    }
+    return out;
+  }
+  /**
    * Compact full-session tool & CVE input summary so investigation directives
    * keep memory of earlier recon/CVE/binary tools beyond a 200-row sliding window.
    */

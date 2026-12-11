@@ -24,7 +24,7 @@ const ASSET_ENTITY_TYPES = [
   "person",
 ] as const;
 
-function collectMissionEntities(
+export function collectMissionEntities(
   s: { platform?: any; knowledge?: any; ensureSession?: any },
   scope: string,
   mission: any,
@@ -39,28 +39,45 @@ function collectMissionEntities(
       typeof s.platform?.hasPriorMissions === "function" &&
       s.platform.hasPriorMissions(scope, mission.id),
   );
-  const sessionObsIds = new Set<string>();
   const resolvedSessionId =
     typeof sessionID === "string" && sessionID.trim()
       ? typeof s.ensureSession === "function"
         ? s.ensureSession(sessionID, scope)
         : sessionID
       : "";
-  if (
-    mission &&
-    resolvedSessionId &&
-    typeof s.knowledge?.observationsForSession === "function"
-  ) {
+  // The mission's own observations are those of every session bound to it plus
+  // the calling one — not a time window (which captures another engagement
+  // active in the same scope) nor only the calling session (which misses the
+  // mission's other sessions). This is what makes a shared-directory scope
+  // isolate per mission.
+  const missionSessions = new Set<string>();
+  if (mission) {
+    if (resolvedSessionId) missionSessions.add(resolvedSessionId);
     try {
-      for (const obs of s.knowledge.observationsForSession(resolvedSessionId, scope, 200)) {
-        if (isolated && Number.isFinite(missionStart)) {
-          const ts = Date.parse(String(obs?.timestamp ?? ""));
-          if (!Number.isFinite(ts) || ts < missionStart) continue;
-        }
-        if (typeof obs?.id === "string") sessionObsIds.add(obs.id);
-      }
+      if (typeof s.platform?.sessionsForMission === "function")
+        for (const sid of s.platform.sessionsForMission(scope, mission.id))
+          if (typeof sid === "string" && sid) missionSessions.add(sid);
     } catch {
-      /* Calling session may have no observations recorded yet. */
+      /* Binding lookup is best-effort. */
+    }
+  }
+  let missionObsIds = new Set<string>();
+  if (mission && missionSessions.size &&
+      typeof s.knowledge?.observationIdsForSessions === "function") {
+    try {
+      // When prior missions share the scope, cut off work older than this
+      // mission so a session reused across missions does not leak its past.
+      const since =
+        isolated && Number.isFinite(missionStart) && mission?.createdAt
+          ? String(mission.createdAt)
+          : undefined;
+      missionObsIds = s.knowledge.observationIdsForSessions(
+        scope,
+        [...missionSessions],
+        since,
+      );
+    } catch {
+      missionObsIds = new Set<string>();
     }
   }
   const seen = new Set<string>();
@@ -68,16 +85,22 @@ function collectMissionEntities(
   for (const type of typesToQuery) {
     for (const asset of s.platform.entities(scope, { type, limit: 200 })) {
       if (mission) {
+        const fromMissionSessions =
+          Array.isArray(asset.observationIds) &&
+          asset.observationIds.some((id: string) => missionObsIds.has(id));
+        // Time-based inclusion is a startup fallback only: it applies when the
+        // mission has no recorded observations yet, never in steady state where
+        // it would re-admit another engagement's assets.
         const updatedAt = Date.parse(String(asset.updated ?? ""));
-        const fromMissionTime =
+        const noEvidenceYet = missionObsIds.size === 0;
+        const fromMissionTimeFallback =
+          noEvidenceYet &&
           Number.isFinite(missionStart) &&
           Number.isFinite(updatedAt) &&
           updatedAt >= missionStart;
-        const fromCallingSession =
-          Array.isArray(asset.observationIds) &&
-          asset.observationIds.some((id: string) => sessionObsIds.has(id));
         const unisolatedExport = !isolated && !sessionID;
-        if (!fromMissionTime && !fromCallingSession && !unisolatedExport) continue;
+        if (!fromMissionSessions && !fromMissionTimeFallback && !unisolatedExport)
+          continue;
       }
       const idKey = `${asset.type}:${asset.key}`.slice(0, 200);
       if (seen.has(idKey)) continue;
