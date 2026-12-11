@@ -409,8 +409,27 @@ module.exports = async ({ assert, jiti }) => {
       { observationId: ctrlProof.id, contains: "control", purpose: "negative-control" },
     ],
   });
+  const criticalFinding = platform.createFinding(scope, {
+    missionId: mission.id,
+    title: "Unauthenticated admin takeover",
+    severity: "critical",
+    description: "A severe result that must reach the operator at once.",
+    limitations: "Synthetic fixture.",
+    evidence: [proof.id, ctrlProof.id],
+    sources: [chunks[0].id],
+    checks: [
+      { observationId: proof.id, contains: "proved", purpose: "reproduction" },
+      { observationId: ctrlProof.id, contains: "control", purpose: "negative-control" },
+    ],
+  });
   const resumedEvent = fixture.contextEvent({ sessionID: "ses_resume_scope" });
   await fixture.hooks.get("context")(resumedEvent);
+  const criticalBlock = resumedEvent.system.find(
+    (block) => typeof block?.text === "string" && block.text.startsWith("Critical findings."),
+  );
+  assert.ok(criticalBlock, "a critical finding is surfaced as a dedicated alert block");
+  assert.ok(criticalBlock.text.includes(criticalFinding.id), "the alert names the finding id");
+  assert.match(criticalBlock.text, /Tell the operator now/, "the alert directs an immediate report");
   const resumedText = resumedEvent.system.find((block) => block.text.startsWith("Continuity.")).text;
   assert.ok(resumedText.includes(`(${parentTask.id}) domain:example.test`), "task tree renders parent id and title");
   assert.ok(resumedText.includes(`    [pending] (${childTask.id}) domain:example.test — tls`), "task tree indents nested child under parent");
@@ -454,6 +473,36 @@ module.exports = async ({ assert, jiti }) => {
   const emptyTreeText = capsuleText({ scope, sessionID: "ses_empty", tasks: [], open: 0, blocked: 0, observations: [], mission: { id: mission.id, title: "Continuity mission", boundaries: "Local fixtures only", state: "WAITING_APPROVAL", stages: [] } });
   assert.match(emptyTreeText, /Continuity mission/, "a mission-only capsule is not discarded");
   assert.match(emptyTreeText, /Task tree: empty/, "an active mission with no tasks surfaces CherryTree task-tree guidance");
+
+  // Auto-sync: a context turn refreshes couverture.md for the active mission,
+  // so the TODO stays current across long tool-only bursts with no cyber_tasks.
+  const syncRoot = path.join(workspace, "engagement-autosync");
+  const syncMission = platform.createMission(
+    scope,
+    "Auto-sync mission",
+    "Local fixtures only",
+    undefined,
+    syncRoot,
+  );
+  platform.bindSessionMission(scope, "ses_autosync", syncMission.id);
+  taskStore.add(scope, { title: "recon surface", missionId: syncMission.id });
+  const coverageFile = path.join(syncRoot, "couverture.md");
+  assert.equal(
+    fs.existsSync(coverageFile),
+    false,
+    "no coverage file before a context turn",
+  );
+  const syncEvent = fixture.contextEvent({ sessionID: "ses_autosync" });
+  await fixture.hooks.get("context")(syncEvent);
+  assert.ok(
+    fs.existsSync(coverageFile),
+    "a context turn syncs couverture.md for the active mission without an explicit cyber_tasks call",
+  );
+  assert.match(
+    fs.readFileSync(coverageFile, "utf8"),
+    /recon surface/,
+    "the synced coverage map reflects the current task tree",
+  );
   platform.close();
 
   // A review needs observations.

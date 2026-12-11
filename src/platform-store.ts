@@ -19,6 +19,7 @@ import {
   type SourceSpec,
 } from "./platform-types";
 import { assertPlainPath, hash, json, newId, now, redactText } from "./util";
+import { findingToolGateReason } from "./phases";
 import { memoryFragment, memoryQuery, rankMemory } from "./memory-ranking";
 
 const identifier = (value: string) => {
@@ -1574,6 +1575,24 @@ export class PlatformStore {
           );
       }
     }
+    // Domain tool gate: a claim whose target names a covered domain must cite
+    // the tool evidence that domain needs. Unknown domains are never gated.
+    const reproIds = new Set(
+      p.checks
+        .filter((c) => c.purpose === "reproduction")
+        .map((c) => c.observationId),
+    );
+    const gateReason = findingToolGateReason(
+      observations
+        .filter((o) => reproIds.has(o.id))
+        .map((o) => ({
+          tool: o.tool,
+          input: json(o.input),
+          output: o.output,
+          success: o.success,
+        })),
+    );
+    if (gateReason) throw new Error(gateReason);
     const id = `F-${newId().slice(0, 18)}`,
       confidence = Math.min(
         0.75,
@@ -2398,6 +2417,15 @@ export class PlatformStore {
       .get(id, scope);
     if (!row) throw new Error("Missing entity in this scope");
     return this.entityFrom(row);
+  }
+  /** How many entities the engagement has inventoried in this scope, for the
+   *  coverage depth gate. */
+  entityCount(scope: string): number {
+    this.open(scope);
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS n FROM entities WHERE scope=?")
+      .get(scope);
+    return Number(row?.n ?? 0);
   }
   entities(
     scope: string,

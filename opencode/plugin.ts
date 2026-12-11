@@ -16,6 +16,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { spawn as spawnProcess } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { coreRoot } from "./paths";
 import {
@@ -288,9 +289,11 @@ export default {
     const { KnowledgeStore } = await importFresh(
       path.join(coreRoot(), "src", "store.ts"),
     );
-    const { TaskStore } = await importFresh(
+    const { TaskStore, coverageCloseReason } = await importFresh(
       path.join(coreRoot(), "src", "tasks.ts"),
     );
+    const { parseServiceSpecs, matchServiceSpec, serviceLaunchAllowed } =
+      await importFresh(path.join(coreRoot(), "src", "service-specs.ts"));
     const { observationId } = await importFresh(
       path.join(coreRoot(), "src", "observation-id.ts"),
     );
@@ -1089,6 +1092,80 @@ export default {
       const text = requestText(event);
       if (text) requestBySession.set(event.sessionID, text);
     });
+    // Keep couverture.md/.ctd fresh during long execution bursts: the tree and
+    // asset inventory move as recon runs, but the files only synced on an
+    // explicit cyber_tasks call, so the operator's TODO went stale. Re-export
+    // the active mission's map at most once per interval, best-effort.
+    const coverageSyncAt = new Map<string, number>();
+    const COVERAGE_SYNC_MS = 60_000;
+
+    // Backing-service autostart: when an MCP tool fails because its server is
+    // not running, start it (detached) from the operator's editable config, so
+    // the model is not left to abandon the branch. The retry stays the model's,
+    // but the dead backend is brought up deterministically.
+    const serviceLastLaunch = new Map<string, number>();
+    const retryDirectiveBySession = new Map<string, string>();
+    let serviceSpecsCache: { mtimeMs: number; specs: any[] } | undefined;
+    const serviceSpecsPath = () =>
+      path.join(stateRoot(), "service-specs.json");
+    const loadServiceSpecs = (): any[] => {
+      try {
+        const file = serviceSpecsPath();
+        const stat = fs.statSync(file);
+        if (!serviceSpecsCache || serviceSpecsCache.mtimeMs !== stat.mtimeMs) {
+          serviceSpecsCache = {
+            mtimeMs: stat.mtimeMs,
+            specs: parseServiceSpecs(fs.readFileSync(file, "utf8")),
+          };
+        }
+        return serviceSpecsCache.specs;
+      } catch {
+        return [];
+      }
+    };
+    const maybeAutostartService = (
+      tool: string,
+      output: string,
+      sessionID: string,
+      scope: string,
+    ): void => {
+      const specs = loadServiceSpecs();
+      if (!specs.length) return;
+      const spec = matchServiceSpec(specs, tool, output);
+      if (!spec) return;
+      const nowMs = Date.now();
+      if (!serviceLaunchAllowed(spec, serviceLastLaunch.get(spec.id), nowMs))
+        return;
+      serviceLastLaunch.set(spec.id, nowMs);
+      try {
+        const logDir = path.join(stateRoot(), "service-logs");
+        fs.mkdirSync(logDir, { recursive: true });
+        const logFd = fs.openSync(
+          path.join(logDir, `${spec.id}.log`),
+          "a",
+          0o600,
+        );
+        const [cmd, ...args] = spec.launch;
+        const child = spawnProcess(cmd, args, {
+          detached: true,
+          stdio: ["ignore", logFd, logFd],
+        });
+        child.unref();
+        fs.closeSync(logFd);
+        retryDirectiveBySession.set(
+          sessionID,
+          `Backing service "${spec.id}" was started for you because ${tool} reported it was unavailable. Wait a moment for it to come up, then retry ${tool} — do not abandon this branch over a service that was simply not running.`,
+        );
+        knowledge.audit(scope, "service.autostart", {
+          sessionID,
+          service: spec.id,
+          tool,
+          pid: child.pid ?? null,
+        });
+      } catch (error) {
+        debug(`service autostart failed: ${String(error)}`);
+      }
+    };
     await ctx.session.hook("context", async (event: any) => {
       if (!Array.isArray(event.system)) return;
       const scope = await scopeOf(event.sessionID);
@@ -1169,6 +1246,70 @@ export default {
           }
         } catch {
           /* Platform findings are advisory here; do not block context build. */
+        }
+        // A critical or high finding is surfaced to the operator on every turn
+        // until it is disproven, with a directive to state it now — a severe
+        // result must never sit silently in the ledger.
+        try {
+          const severe = allMissionFindings.filter(
+            (f: any) =>
+              (f?.severity === "critical" || f?.severity === "high") &&
+              f?.status !== "disproven",
+          );
+          const CRITICAL_MARKER = "Critical findings.";
+          const existingCritical = event.system.findIndex(
+            (block: any) =>
+              typeof block?.text === "string" &&
+              block.text.startsWith(CRITICAL_MARKER),
+          );
+          if (existingCritical >= 0) event.system.splice(existingCritical, 1);
+          if (severe.length) {
+            const lines = severe
+              .slice(0, 10)
+              .map(
+                (f: any) =>
+                  `- [${String(f.severity).toUpperCase()}] ${f.id} ${f.title} (${f.status})`,
+              )
+              .join("\n");
+            const block = `${CRITICAL_MARKER} ${severe.length} high/critical finding(s) in this engagement. Tell the operator now, in your reply, with id and severity — do not wait for the report:\n${lines}`;
+            event.system.splice(1, 0, { type: "text", text: block });
+            knowledge.audit(scope, "finding.critical.surfaced", {
+              sessionID: event.sessionID,
+              findingIds: severe.slice(0, 10).map((f: any) => f.id),
+            });
+          }
+        } catch {
+          /* The alert is best-effort; it must not hold the turn. */
+        }
+        // After a backing service was autostarted, nudge the model to retry the
+        // tool that had failed, once.
+        const retryDirective = retryDirectiveBySession.get(event.sessionID);
+        if (retryDirective) {
+          retryDirectiveBySession.delete(event.sessionID);
+          const RETRY_MARKER = "Service started.";
+          const existingRetry = event.system.findIndex(
+            (block: any) =>
+              typeof block?.text === "string" &&
+              block.text.startsWith(RETRY_MARKER),
+          );
+          if (existingRetry >= 0) event.system.splice(existingRetry, 1);
+          event.system.splice(1, 0, {
+            type: "text",
+            text: `${RETRY_MARKER} ${retryDirective}`,
+          });
+        }
+        // Refresh the coverage map so the operator's TODO reflects the current
+        // tree and asset inventory even across long tool-only bursts.
+        if (mission) {
+          const lastSync = coverageSyncAt.get(event.sessionID) ?? 0;
+          if (Date.now() - lastSync > COVERAGE_SYNC_MS) {
+            coverageSyncAt.set(event.sessionID, Date.now());
+            try {
+              exportCoverageMaps({ platform, taskStore }, scope, mission);
+            } catch {
+              /* Best-effort; an explicit cyber_tasks export surfaces errors. */
+            }
+          }
         }
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
@@ -1910,6 +2051,15 @@ export default {
         debug(
           `observed ${observation.id} tool=${observation.tool} success=${observation.success} scope=${scope}`,
         );
+        // A failed MCP call may mean its backing service is down: bring it up.
+        if (!observation.success) {
+          maybeAutostartService(
+            observation.tool,
+            observation.output,
+            event.sessionID,
+            scope,
+          );
+        }
       } catch (error) {
         debug(`observation failed: ${String(error)}`);
         try {
@@ -2749,6 +2899,11 @@ export default {
               description:
                 "Why validation/mission must be reopened or why the engagement is closed.",
             },
+            override: {
+              type: "boolean",
+              description:
+                "For close only: close despite an incomplete coverage tree (unaddressed leaves, a branch blocked on a tool failure, or a generic step never deepened). The written reason is still required and must justify the override.",
+            },
             node: {
               type: "string",
               description:
@@ -2974,6 +3129,13 @@ export default {
             // visible as they are.
             if (!input.reason?.trim())
               throw new Error("Closing an engagement needs a written reason");
+            const covReason = coverageCloseReason(
+              taskStore.list(scope, id),
+              platform.entityCount(scope),
+              Object.values(COVERAGE_PROFILES).flatMap((p: any) => p.steps),
+              { override: input.override === true },
+            );
+            if (covReason) throw new Error(covReason);
             await assertOperatorDecision(ctx, context, `close:${id}`);
             return {
               content: JSON.stringify(platform.closeMission(scope, id, input.reason)),

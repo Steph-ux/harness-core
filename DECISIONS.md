@@ -561,3 +561,68 @@ rewrites itself on every run cannot be audited.
 **Cost.** More evidence per pass, and a repeated snapshot rewrites the same
 capitalisation row instead of accumulating duplicates.
 
+
+## 2026-12-11 — A finding owes the tool its domain requires
+
+**Decision.** `createFinding` reads a finding's domain from the target in its
+reproduction evidence (never from the tool used, which would be circular) and
+refuses it when that domain needs a specialised tool and none of the successful
+reproduction observations used one: a reverse-engineering claim on a binary
+target needs a disassembler/decompiler/debugger, not raw shell; a web claim on
+an http(s) target needs HTTP evidence (proxy, browser driver, or an HTTP client,
+curl included). A domain the gate does not cover is never blocked (fail open).
+**Why.** Routing only *suggests* depth and tools, so compliance was
+model-dependent; the measured skill-load rate was 1.6% of routed turns and
+specialised MCP tools were touched once then abandoned. Moving the requirement
+onto the claim makes it enforced, not advised, and independent of the model.
+**Cost.** The domain and accepted-tool lists in `phases.ts` must grow as new
+domains (mobile/APK, cloud, wireless) deserve their own required evidence.
+
+## 2026-12-11 — A mission does not close over an un-walked coverage tree
+
+**Decision.** `cyber_mission close` refuses (`coverageCloseReason`) while the
+engagement's CherryTree coverage tree has a leaf that is neither closed with
+proof nor blocked out-of-scope, while a leaf is blocked only on a tool or
+service failure (it must be reached another way first), or while a generic
+profile step rests on a single observation though ≥20 assets are inventoried
+(never deepened per asset/vector). An explicit `override` still closes, because
+ending an engagement stays an operator decision; the gate only refuses a silent
+surface pass.
+**Why.** Coverage and depth were reported in the resume capsule but never
+enforced: a real engagement closed with 441 assets inventoried behind six flat
+generic tasks, and a failed MCP call was allowed to block a branch as if
+addressed. Moving the floor onto the close makes depth a condition, not a hint.
+**Cost.** Two tuned knobs in `tasks.ts` (the 20-asset threshold and the
+out-of-scope / tool-failure block classifiers) that must track how operators
+phrase a legitimately out-of-scope branch.
+
+## 2026-12-11 — The coverage map refreshes on the turn, not only on cyber_tasks
+
+**Decision.** The per-turn context hook re-exports the active mission's
+couverture.md/.ctd at most once a minute (best-effort), so the tree and asset
+inventory stay current across long tool-only bursts. A critical or high finding
+is injected as a dedicated alert block every turn until it is disproven, with a
+directive to state it to the operator immediately (audit `finding.critical.surfaced`).
+**Why.** The coverage files only synced when the model called cyber_tasks, so a
+real engagement ran 37 minutes of recon with a frozen TODO; and a severe finding
+sat silently in the ledger until the report stage. Surfacing both on the turn
+removes the dependence on the model remembering to do it.
+**Cost.** A throttled file write per active session per minute, and one extra
+injected block when severe findings exist.
+
+## 2026-12-11 — A dead MCP backend is started, not abandoned
+
+**Decision.** When an MCP tool fails because its server is not running, the host
+matches the failure against operator-written specs (`state/service-specs.json`)
+and starts the service detached, then injects a one-shot directive to retry the
+tool. The core carries only host-neutral helpers (`service-specs.ts`:
+`parseServiceSpecs`, `matchServiceSpec`, `serviceLaunchAllowed`); the launch
+commands, ports and error patterns live in the operator's config, never in src/.
+A matched launch respects a per-service cooldown; an absent config is inert.
+**Why.** The behaviour was the model's to improvise and it was inconsistent — one
+session fought through a closed Burp while another abandoned Ghidra as a blocked
+branch. The service launch (the part the model kept failing to do) is now
+deterministic; the retry stays the model's call but its blocker is removed.
+**Cost.** The operator maintains the spec file for their machine, and the host
+cannot auto-retry the call itself (the plugin API observes a result but cannot
+re-issue an MCP call), so a one-turn nudge stands in for an in-place retry.

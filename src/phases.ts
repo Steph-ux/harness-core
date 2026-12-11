@@ -139,6 +139,75 @@ export function isExploitTool(tool: string): boolean {
   return EXPLOIT_TOOLS_SET.has(name) || classifyToolPhase(name) === "exploit";
 }
 
+// The target a finding operates on, read from its reproduction evidence and
+// never from the tool used, so the rule cannot be satisfied by its own premise.
+const RE_TARGET_RE =
+  /\b(?:elf(?:[\s-]?(?:32|64))?|mach-?o|pe32\+?|portable executable|disassembl|decompil|dex|smali)\b|\.(?:so|dll|dylib|apk|aab|ipa|exe|bin|o|ko|elf|class)\b/i;
+const WEB_TARGET_RE = /\bhttps?:\/\//i;
+
+// Evidence that stands behind a reverse-engineering claim: a disassembler,
+// decompiler, debugger or mobile unpacker — raw shell is not enough.
+function isReverseEngineeringTool(tool: string): boolean {
+  const name = String(tool ?? "").trim().toLowerCase();
+  if (/(?:^|__)(?:ghidra|rea)(?:__|[._])/i.test(name)) return true;
+  return /^(?:r2|radare2|rabin2|objdump|readelf|nm|strings|gdb|lldb|jadx|apktool|frida|frida-tools|dex2jar|ltrace|strace)$/i.test(
+    name,
+  );
+}
+
+// Evidence that stands behind a web claim: an intercepting proxy, a browser
+// driver, or an HTTP client — curl and raw shell HTTP are accepted, the point
+// is that some HTTP evidence exists.
+function isWebEvidenceTool(tool: string, input: string): boolean {
+  const name = String(tool ?? "")
+    .trim()
+    .toLowerCase();
+  if (/(?:^|__)(?:burpsuite|playwright|chrome-devtools)(?:__|[._])/i.test(name))
+    return true;
+  if (
+    /^(?:curl|httpx|wget|nuclei|ffuf|wfuzz|gobuster|feroxbuster|nikto|sqlmap)$/i.test(
+      name,
+    )
+  )
+    return true;
+  return (
+    /\b(?:curl|wget|openssl\s+s_client|nc)\b/i.test(input) &&
+    WEB_TARGET_RE.test(input)
+  );
+}
+
+export interface FindingEvidenceObservation {
+  tool: string;
+  input: string;
+  output: string;
+  success: boolean;
+}
+
+/**
+ * The refusal reason when a finding's domain needs a specialised tool and none
+ * of its successful reproduction observations used one; null when the domain is
+ * not one the gate covers, so an unclassified finding is never blocked. The
+ * domain is read from the target in the evidence, never from the tool used.
+ */
+export function findingToolGateReason(
+  reproduction: readonly FindingEvidenceObservation[],
+): string | null {
+  const ok = reproduction.filter((o) => o.success);
+  if (!ok.length) return null;
+  const blob = ok.map((o) => `${o.input}\n${o.output}`).join("\n");
+  if (RE_TARGET_RE.test(blob)) {
+    return ok.some((o) => isReverseEngineeringTool(o.tool))
+      ? null
+      : "A reverse-engineering finding on a binary target must cite evidence from a disassembler, decompiler or debugger (e.g. ghidra/rea, objdump, gdb, jadx), not only raw shell.";
+  }
+  if (WEB_TARGET_RE.test(blob)) {
+    return ok.some((o) => isWebEvidenceTool(o.tool, o.input))
+      ? null
+      : "A web finding against an http(s) target must cite HTTP evidence (an intercepting proxy, a browser driver, or an HTTP client such as curl), not only unrelated shell output.";
+  }
+  return null;
+}
+
 export function detectPhase(input: PhaseInput): OffensivePhase {
   const tools = new Set(input.toolsUsed);
   let reconCount = 0;

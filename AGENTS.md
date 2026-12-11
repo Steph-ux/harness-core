@@ -47,6 +47,10 @@ devDependency with a committed lockfile; it never reaches the runtime.
 - `state/auto-install` — optional single-line flag (`1` / `true` / `allow`)
   enabling non-interactive `cyber_toolbox action="ensure"` installations without
   re-prompting. `HARNESS_AUTO_INSTALL` wins when set.
+- `state/service-specs.json` — optional operator-written list of MCP backing
+  services to start when a tool fails because its server is down: each entry is
+  `{id, toolMatch, errorMatch, launch[], readyPort?, cooldownMs?}`. Absent file
+  means the autostart is off.
 
 A session is read by the learning loop once it has been quiet for ten minutes:
 a host that never marked a session closed leaves it `active` forever, so time,
