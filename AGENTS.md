@@ -47,10 +47,14 @@ devDependency with a committed lockfile; it never reaches the runtime.
 - `state/auto-install` — optional single-line flag (`1` / `true` / `allow`)
   enabling non-interactive `cyber_toolbox action="ensure"` installations without
   re-prompting. `HARNESS_AUTO_INSTALL` wins when set.
-- `state/service-specs.json` — optional operator-written list of MCP backing
+- `state/service-specs.json` — optional operator overrides for MCP backing
   services to start when a tool fails because its server is down: each entry is
-  `{id, toolMatch, errorMatch, launch[], readyPort?, cooldownMs?}`. Absent file
-  means the autostart is off.
+  `{id, toolMatch, errorMatch, launch[], readyPort?, cooldownMs?}`. Built-in
+  generic defaults (by binary name) cover common tools with no config; config
+  entries override a default by id.
+- `state/service-launch.json` — learned launch commands, keyed by scope then
+  service id: a command confirmed to have worked is cached here and wins over
+  the generic default. Written by the host, not hand-edited.
 
 A session is read by the learning loop once it has been quiet for ten minutes:
 a host that never marked a session closed leaves it `active` forever, so time,

@@ -6,9 +6,37 @@ const path = require("node:path");
 const CORE = path.resolve(__dirname, "..");
 
 module.exports = async ({ assert, jiti }) => {
-  const { parseServiceSpecs, matchServiceSpec, serviceLaunchAllowed } = jiti(
-    path.join(CORE, "src", "service-specs.ts"),
+  const {
+    parseServiceSpecs,
+    matchServiceSpec,
+    serviceLaunchAllowed,
+    mergeServiceSpecs,
+    resolveLaunch,
+    DEFAULT_SERVICE_SPECS,
+  } = jiti(path.join(CORE, "src", "service-specs.ts"));
+
+  // Generic defaults exist so a service can start with no operator config.
+  assert.ok(DEFAULT_SERVICE_SPECS.length >= 1, "there is at least one built-in default");
+  const burpDefault = DEFAULT_SERVICE_SPECS.find((s) => s.id === "burp");
+  assert.ok(burpDefault, "burp has a generic default");
+  assert.deepEqual(burpDefault.launch, ["burpsuite"], "the default launch is a bare binary name, no host path");
+
+  // Merge: operator config of the same id replaces a default; a new id adds.
+  const merged = mergeServiceSpecs(DEFAULT_SERVICE_SPECS, [
+    { id: "burp", toolMatch: "(?:^|__)burp", errorMatch: "x", launch: ["/opt/burp/burp"] },
+    { id: "ghidra", toolMatch: "ghidra", errorMatch: "8082", launch: ["ghidra-server"] },
+  ]);
+  assert.equal(merged.find((s) => s.id === "burp").launch[0], "/opt/burp/burp", "config overrides the default by id");
+  assert.ok(merged.some((s) => s.id === "ghidra"), "a new config id is added");
+
+  // resolveLaunch: a learned command wins over the spec's own launch.
+  assert.deepEqual(resolveLaunch(burpDefault, undefined), ["burpsuite"], "no learned command falls back to the spec launch");
+  assert.deepEqual(
+    resolveLaunch(burpDefault, { burp: ["burpsuite", "--project-file=/x.burp"] }),
+    ["burpsuite", "--project-file=/x.burp"],
+    "a learned command overrides the generic default",
   );
+  assert.deepEqual(resolveLaunch(burpDefault, { burp: "bad" }), ["burpsuite"], "a malformed learned command is ignored");
 
   // Parsing
   assert.deepEqual(parseServiceSpecs(""), [], "empty config yields no specs");

@@ -25,6 +25,53 @@ export interface ServiceSpec {
 
 const DEFAULT_COOLDOWN_MS = 60_000;
 
+/**
+ * Generic bootstrap specs for well-known tools, by binary name — never a host
+ * path. They let a service start the first time with no operator config; a
+ * learned launch (a command confirmed to have worked) overrides them, and so
+ * does an operator spec of the same id. Only tools with a plausible generic
+ * launch are listed; the rest are left to the config or to a learned command.
+ */
+export const DEFAULT_SERVICE_SPECS: readonly ServiceSpec[] = [
+  {
+    id: "burp",
+    toolMatch: "(?:^|__)burp|burpsuite",
+    errorMatch: "control_unavailable|ECONNREFUSED|not running|connection refused",
+    launch: ["burpsuite"],
+    cooldownMs: 120_000,
+  },
+];
+
+/**
+ * Merge operator config over the built-in defaults by id: an operator spec with
+ * the same id replaces the default, and a new id adds to the set. The result is
+ * what matchServiceSpec runs against.
+ */
+export function mergeServiceSpecs(
+  defaults: readonly ServiceSpec[],
+  config: readonly ServiceSpec[],
+): ServiceSpec[] {
+  const byId = new Map<string, ServiceSpec>();
+  for (const spec of defaults) byId.set(spec.id, spec);
+  for (const spec of config) byId.set(spec.id, spec);
+  return [...byId.values()];
+}
+
+/**
+ * The argv to launch a service: a learned command (one confirmed to have
+ * brought the service up) wins over the spec's own launch, so a refined command
+ * replaces the generic default without editing code or config.
+ */
+export function resolveLaunch(
+  spec: ServiceSpec,
+  learned: Readonly<Record<string, string[]>> | undefined,
+): string[] {
+  const command = learned?.[spec.id];
+  if (Array.isArray(command) && command.length && command.every((a) => typeof a === "string"))
+    return [...command];
+  return [...spec.launch];
+}
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" && value !== null && !Array.isArray(value)

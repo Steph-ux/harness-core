@@ -626,3 +626,20 @@ deterministic; the retry stays the model's call but its blocker is removed.
 **Cost.** The operator maintains the spec file for their machine, and the host
 cannot auto-retry the call itself (the plugin API observes a result but cannot
 re-issue an MCP call), so a one-turn nudge stands in for an in-place retry.
+
+## 2026-12-11 — Service launch is a default plus a learned command, not hardcoded
+
+**Decision.** The backing-service launch is resolved as learned > operator
+config > built-in generic default. The defaults name a bare binary (e.g.
+`burpsuite`), never a host path, so a service starts the first time with no
+config; a launch confirmed to have worked (a success on the tool soon after the
+start) is cached per scope in `state/service-launch.json` and then wins; the
+config file is an optional override. A launch whose binary is not on PATH starts
+nothing rather than spawning garbage.
+**Why.** Hand-written static commands are brittle and go stale, and freezing them
+contradicts the evidence-first model used everywhere else. Generic defaults cover
+the first launch; the learned cache lets a refined command replace the default
+without editing code or config.
+**Cost.** The first launch still leans on the generic default (a recipe cannot be
+learned before it has worked once), and the defaults list must grow as new tools
+earn a plausible generic launch.
