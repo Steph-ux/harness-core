@@ -51,7 +51,7 @@ database, so a test can hand it a stub and a host can hand it the real store.
 | `capture.ts` | Visual attestation framing (`isFramed`), canonical hex/decimal root-window exclusion (`assertNotRoot`), and plain-path capture destinations |
 | `tool-registry.ts` | Locked registry for proposed/validated/active custom scripts (`argv` and `command` invocation, distinct positive/negative tests, path/script-header scanning) |
 | `tool-catalog.ts` | Static security binary notes (`TOOL_NOTES`), `SECURITY_SHORT_TERMS`, and synonym expansion (`expandSecurityTerms`) |
-| `service-specs.ts` | Host-neutral parse/match/cooldown for operator-defined MCP backing-service launch specs (`state/service-specs.json`) |
+| `service-specs.ts` | Host-neutral MCP backing-service launch: parse/match/cooldown, built-in generic defaults, config-over-default merge, and learned-over-default resolve |
 | `tool-gap.ts` | Matches declared assessment objectives against discovered inventory without treating keyword matches as coverage |
 | `installable.ts` | Static installable security tool catalog (`CATALOG`), executable `isPresent` checks, and non-interactive `ensure` wrappers |
 | `techniques.ts` | Structured technique cards (`TECHNIQUES`) and capability gaps (`techniqueGaps`) across offensive phases |

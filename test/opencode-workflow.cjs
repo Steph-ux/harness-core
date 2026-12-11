@@ -1288,6 +1288,51 @@ module.exports = async ({ assert, jiti, skip }) => {
       false,
       "the retry directive is injected once, not every turn",
     );
+
+    // Learned: a successful burp call soon after the launch confirms the
+    // command, which is then cached as the learned launch for this scope.
+    await fixture.hooks.get("execute.after")({
+      tool: "mcp__burp__burp_project",
+      sessionID: "ses_original",
+      id: "burp-health-ok",
+      input: { action: "health" },
+      status: "completed",
+      output: '{"ok": true}',
+    });
+    const learnedFile = path.join(state, "service-launch.json");
+    assert.ok(fs.existsSync(learnedFile), "a confirmed launch is written to the learned cache");
+    const learned = JSON.parse(fs.readFileSync(learnedFile, "utf8"));
+    const learnedForScope = learned[scope] ?? {};
+    assert.deepEqual(learnedForScope.burp, ["true"], "the learned launch is the command that worked");
+
+    // Binary missing: a matching failure whose launch binary is absent starts
+    // nothing and injects no directive, rather than spawning garbage.
+    fs.writeFileSync(
+      path.join(state, "service-specs.json"),
+      JSON.stringify([
+        {
+          id: "ghost",
+          toolMatch: "(?:^|__)ghostsvc",
+          errorMatch: "no_backend",
+          launch: ["definitely-not-a-real-binary-zzz-2718"],
+        },
+      ]),
+    );
+    await fixture.hooks.get("execute.after")({
+      tool: "mcp__ghostsvc__do",
+      sessionID: "ses_original",
+      id: "ghost-fail",
+      input: {},
+      status: "error",
+      error: { message: '{"error":"no_backend"}' },
+    });
+    const ghostEvent = fixture.contextEvent({ sessionID: "ses_original" });
+    await fixture.hooks.get("context")(ghostEvent);
+    assert.equal(
+      ghostEvent.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Service started.")),
+      false,
+      "no autostart (and no directive) when the launch binary is not available",
+    );
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
     else process.env.HARNESS_TOOL_HOME = savedToolHome;

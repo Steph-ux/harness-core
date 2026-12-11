@@ -292,8 +292,14 @@ export default {
     const { TaskStore, coverageCloseReason } = await importFresh(
       path.join(coreRoot(), "src", "tasks.ts"),
     );
-    const { parseServiceSpecs, matchServiceSpec, serviceLaunchAllowed } =
-      await importFresh(path.join(coreRoot(), "src", "service-specs.ts"));
+    const {
+      parseServiceSpecs,
+      matchServiceSpec,
+      serviceLaunchAllowed,
+      mergeServiceSpecs,
+      resolveLaunch,
+      DEFAULT_SERVICE_SPECS,
+    } = await importFresh(path.join(coreRoot(), "src", "service-specs.ts"));
     const { observationId } = await importFresh(
       path.join(coreRoot(), "src", "observation-id.ts"),
     );
@@ -1105,10 +1111,18 @@ export default {
     // but the dead backend is brought up deterministically.
     const serviceLastLaunch = new Map<string, number>();
     const retryDirectiveBySession = new Map<string, string>();
+    // Launches started but not yet confirmed working, per scope then service.
+    const pendingServiceLaunch = new Map<
+      string,
+      Map<string, { argv: string[]; at: number }>
+    >();
     let serviceSpecsCache: { mtimeMs: number; specs: any[] } | undefined;
     const serviceSpecsPath = () =>
       path.join(stateRoot(), "service-specs.json");
+    // Operator config merged over the built-in generic defaults, so a service
+    // can start the first time with no config at all.
     const loadServiceSpecs = (): any[] => {
+      let config: any[] = [];
       try {
         const file = serviceSpecsPath();
         const stat = fs.statSync(file);
@@ -1118,10 +1132,53 @@ export default {
             specs: parseServiceSpecs(fs.readFileSync(file, "utf8")),
           };
         }
-        return serviceSpecsCache.specs;
+        config = serviceSpecsCache.specs;
       } catch {
-        return [];
+        config = [];
       }
+      return mergeServiceSpecs(DEFAULT_SERVICE_SPECS, config);
+    };
+    // Learned launch commands (confirmed to have worked), keyed by scope then
+    // service id, so a refined command replaces the generic default over time.
+    const serviceLearnedPath = () =>
+      path.join(stateRoot(), "service-launch.json");
+    const readLearned = (): Record<string, Record<string, string[]>> => {
+      try {
+        const raw = JSON.parse(fs.readFileSync(serviceLearnedPath(), "utf8"));
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+      } catch {
+        return {};
+      }
+    };
+    const learnedForScope = (scope: string): Record<string, string[]> =>
+      readLearned()[scope] ?? {};
+    const rememberLaunch = (scope: string, id: string, argv: string[]): void => {
+      try {
+        const all = readLearned();
+        all[scope] = { ...(all[scope] ?? {}), [id]: argv };
+        fs.mkdirSync(stateRoot(), { recursive: true });
+        fs.writeFileSync(serviceLearnedPath(), JSON.stringify(all, null, 2), {
+          mode: 0o600,
+        });
+      } catch (error) {
+        debug(`service learn failed: ${String(error)}`);
+      }
+    };
+    // A binary with no path must be resolvable on PATH, or launching it would
+    // only spawn garbage; an absolute path must exist and be executable.
+    const binaryAvailable = (bin: string): boolean => {
+      if (typeof bin !== "string" || !bin) return false;
+      const tryAccess = (p: string) => {
+        try {
+          fs.accessSync(p, fs.constants.X_OK);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      if (bin.includes("/")) return tryAccess(path.resolve(bin));
+      const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+      return dirs.some((d) => tryAccess(path.join(d, bin)));
     };
     const maybeAutostartService = (
       tool: string,
@@ -1136,6 +1193,11 @@ export default {
       const nowMs = Date.now();
       if (!serviceLaunchAllowed(spec, serviceLastLaunch.get(spec.id), nowMs))
         return;
+      const argv = resolveLaunch(spec, learnedForScope(scope));
+      if (!binaryAvailable(argv[0])) {
+        // Nothing to launch: leave the model to improvise rather than pretend.
+        return;
+      }
       serviceLastLaunch.set(spec.id, nowMs);
       try {
         const logDir = path.join(stateRoot(), "service-logs");
@@ -1145,13 +1207,17 @@ export default {
           "a",
           0o600,
         );
-        const [cmd, ...args] = spec.launch;
+        const [cmd, ...args] = argv;
         const child = spawnProcess(cmd, args, {
           detached: true,
           stdio: ["ignore", logFd, logFd],
         });
         child.unref();
         fs.closeSync(logFd);
+        const scopePending =
+          pendingServiceLaunch.get(scope) ?? new Map();
+        scopePending.set(spec.id, { argv, at: nowMs });
+        pendingServiceLaunch.set(scope, scopePending);
         retryDirectiveBySession.set(
           sessionID,
           `Backing service "${spec.id}" was started for you because ${tool} reported it was unavailable. Wait a moment for it to come up, then retry ${tool} — do not abandon this branch over a service that was simply not running.`,
@@ -1160,10 +1226,38 @@ export default {
           sessionID,
           service: spec.id,
           tool,
+          learned: Boolean(learnedForScope(scope)[spec.id]),
           pid: child.pid ?? null,
         });
       } catch (error) {
         debug(`service autostart failed: ${String(error)}`);
+      }
+    };
+    // When a tool succeeds soon after we started its service, the launch that
+    // we used is confirmed: remember it so it wins over the generic default.
+    const confirmServiceLaunch = (
+      tool: string,
+      scope: string,
+    ): void => {
+      const scopePending = pendingServiceLaunch.get(scope);
+      if (!scopePending?.size) return;
+      const specs = loadServiceSpecs();
+      for (const [id, pending] of [...scopePending]) {
+        const spec = specs.find((s: any) => s.id === id);
+        if (!spec) {
+          scopePending.delete(id);
+          continue;
+        }
+        let toolRe: RegExp | null = null;
+        try {
+          toolRe = new RegExp(spec.toolMatch, "i");
+        } catch {
+          toolRe = null;
+        }
+        if (toolRe?.test(tool) && Date.now() - pending.at < 600_000) {
+          rememberLaunch(scope, id, pending.argv);
+          scopePending.delete(id);
+        }
       }
     };
     await ctx.session.hook("context", async (event: any) => {
@@ -2052,6 +2146,7 @@ export default {
           `observed ${observation.id} tool=${observation.tool} success=${observation.success} scope=${scope}`,
         );
         // A failed MCP call may mean its backing service is down: bring it up.
+        // A success soon after confirms the launch we used, so it is learned.
         if (!observation.success) {
           maybeAutostartService(
             observation.tool,
@@ -2059,6 +2154,8 @@ export default {
             event.sessionID,
             scope,
           );
+        } else {
+          confirmServiceLaunch(observation.tool, scope);
         }
       } catch (error) {
         debug(`observation failed: ${String(error)}`);
