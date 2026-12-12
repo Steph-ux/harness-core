@@ -38,6 +38,9 @@ export const DEFAULT_SERVICE_SPECS: readonly ServiceSpec[] = [
     toolMatch: "(?:^|__)burp|burpsuite",
     errorMatch: "control_unavailable|ECONNREFUSED|not running|connection refused",
     launch: ["burpsuite"],
+    // Burp's REST API port: if it is open, Burp is already up, so a failure is a
+    // connection/config issue and a second Burp must not be launched.
+    readyPort: 1337,
     cooldownMs: 120_000,
   },
 ];

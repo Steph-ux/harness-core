@@ -17,6 +17,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { spawn as spawnProcess } from "node:child_process";
+import { connect as netConnect } from "node:net";
 import { pathToFileURL } from "node:url";
 import { coreRoot } from "./paths";
 import {
@@ -1182,12 +1183,31 @@ export default {
       const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
       return dirs.some((d) => tryAccess(path.join(d, bin)));
     };
-    const maybeAutostartService = (
+    // Is something already listening on a loopback port? Used to never launch a
+    // second copy of a service the operator already has running — the duplicate
+    // is what makes "it started three Burps" happen.
+    const portOpen = (port: number, timeoutMs = 350): Promise<boolean> =>
+      new Promise((resolve) => {
+        if (!Number.isInteger(port) || port <= 0) return resolve(false);
+        const socket = netConnect({ host: "127.0.0.1", port });
+        let done = false;
+        const finish = (up: boolean) => {
+          if (done) return;
+          done = true;
+          socket.destroy();
+          resolve(up);
+        };
+        socket.setTimeout(timeoutMs);
+        socket.once("connect", () => finish(true));
+        socket.once("timeout", () => finish(false));
+        socket.once("error", () => finish(false));
+      });
+    const maybeAutostartService = async (
       tool: string,
       output: string,
       sessionID: string,
       scope: string,
-    ): void => {
+    ): Promise<void> => {
       const specs = loadServiceSpecs();
       if (!specs.length) return;
       const spec = matchServiceSpec(specs, tool, output);
@@ -1195,6 +1215,22 @@ export default {
       const nowMs = Date.now();
       if (!serviceLaunchAllowed(spec, serviceLastLaunch.get(spec.id), nowMs))
         return;
+      // If the service is already listening, never launch a second copy. The
+      // failure is then a connection/config problem (extension not connected,
+      // wrong API key/port), not a dead backend — say so instead of spawning.
+      if (spec.readyPort && (await portOpen(spec.readyPort))) {
+        retryDirectiveBySession.set(
+          sessionID,
+          `Service "${spec.id}" is already running (port ${spec.readyPort} is open), so ${tool} failing is a connection problem, not a missing service — do NOT start another instance. Check the MCP's configuration (is the extension/API connected, the port and key correct?) and retry; if it still fails, tell the operator what to fix.`,
+        );
+        knowledge.audit(scope, "service.already_up", {
+          sessionID,
+          service: spec.id,
+          tool,
+          port: spec.readyPort,
+        });
+        return;
+      }
       const argv = resolveLaunch(spec, learnedForScope(scope));
       if (!binaryAvailable(argv[0])) {
         // Nothing to launch: leave the model to improvise rather than pretend.
@@ -1222,7 +1258,7 @@ export default {
         pendingServiceLaunch.set(scope, scopePending);
         retryDirectiveBySession.set(
           sessionID,
-          `Backing service "${spec.id}" was started for you because ${tool} reported it was unavailable. Wait a moment for it to come up, then retry ${tool} — do not abandon this branch over a service that was simply not running.`,
+          `Service "${spec.id}" was started for you because ${tool} reported it was unavailable. Wait a moment for it to come up, then retry ${tool} — do not abandon this branch over a service that was simply not running.`,
         );
         knowledge.audit(scope, "service.autostart", {
           sessionID,
@@ -1382,7 +1418,7 @@ export default {
         const retryDirective = retryDirectiveBySession.get(event.sessionID);
         if (retryDirective) {
           retryDirectiveBySession.delete(event.sessionID);
-          const RETRY_MARKER = "Service started.";
+          const RETRY_MARKER = "Backing service.";
           const existingRetry = event.system.findIndex(
             (block: any) =>
               typeof block?.text === "string" &&
@@ -2202,7 +2238,7 @@ export default {
         // A failed MCP call may mean its backing service is down: bring it up.
         // A success soon after confirms the launch we used, so it is learned.
         if (!observation.success) {
-          maybeAutostartService(
+          await maybeAutostartService(
             observation.tool,
             observation.output,
             event.sessionID,
