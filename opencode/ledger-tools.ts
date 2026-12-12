@@ -8,6 +8,12 @@
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { assertPlainPath, atomicWrite } from "../src/util";
+import { isWebEvidenceTool } from "../src/phases";
+
+// A surface asset that speaks HTTP: a url, a web service, or something bound to
+// one. Such an asset is only "probed" once it has HTTP evidence, not a generic
+// shell listing. Non-web surface carries no tool requirement the gate can name.
+const WEB_SERVICE_RE = /(?:^|[:_\/\s])(?:https?|www|web)\b|:(?:80|443|8000|8008|8080|8443|8888)(?:\b|$)/i;
 
 const LEDGER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$/;
 const ASSET_ENTITY_TYPES = [
@@ -130,14 +136,21 @@ export interface SurfaceAsset {
   key: string;
   surface: boolean;
   depth: number;
+  // "web" when the asset speaks HTTP and so needs HTTP evidence; null when no
+  // domain-specific tool can be demanded.
+  domain: "web" | null;
+  // Whether the asset was probed with a tool appropriate to its domain. Always
+  // true when domain is null (nothing specific is required).
+  probed: boolean;
 }
 
 /**
  * Each of a mission's assets with whether it has attack surface (it is a
- * service/url, or a host/domain/ip related to one) and how deep it was probed
- * (the number of the mission's own observations that cite it). The depth gate
- * uses this to refuse closing while a surface-bearing asset was only
- * discovered, never probed.
+ * service/url, or a host/domain/ip related to one), how deep it was probed (the
+ * number of the mission's own observations that cite it), its domain, and
+ * whether a domain-appropriate tool was used. The depth gate uses this to
+ * refuse closing while a surface-bearing asset was only discovered, or while a
+ * web surface was never touched with HTTP evidence.
  */
 export function missionSurfaceAssets(
   s: { platform?: any; knowledge?: any; ensureSession?: any },
@@ -148,36 +161,73 @@ export function missionSurfaceAssets(
   const assets = collectMissionEntities(s, scope, mission, sessionID);
   if (!assets.length) return [];
   const { obsIds } = missionObservationIds(s, scope, mission, sessionID);
-  // Ids that are themselves surface (service/url); a host/domain/ip is surface
-  // when a relation connects it to one of these.
-  const surfaceIds = new Set<string>(
+  // Url ids and web-service ids are the HTTP-speaking surface; a host/domain/ip
+  // bound to one inherits both surface and the web domain.
+  const urlIds = new Set<string>(
+    assets.filter((a) => a.type === "url").map((a) => String(a.id)),
+  );
+  const serviceIds = new Set<string>(
+    assets.filter((a) => a.type === "service").map((a) => String(a.id)),
+  );
+  const webServiceIds = new Set<string>(
     assets
-      .filter((a) => a.type === "service" || a.type === "url")
+      .filter(
+        (a) =>
+          a.type === "service" &&
+          WEB_SERVICE_RE.test(`${a.key ?? ""} ${a.label ?? ""}`),
+      )
       .map((a) => String(a.id)),
   );
-  const relatedToSurface = (id: string): boolean => {
-    if (typeof s.platform?.relations !== "function") return false;
+  const relatedIds = (id: string): string[] => {
+    if (typeof s.platform?.relations !== "function") return [];
     try {
-      for (const rel of s.platform.relations(scope, id)) {
-        const other = rel.source === id ? rel.target : rel.source;
-        if (surfaceIds.has(String(other))) return true;
-      }
+      return s.platform
+        .relations(scope, id)
+        .map((rel: any) => String(rel.source === id ? rel.target : rel.source));
     } catch {
-      /* A relation lookup failure must not block closing. */
+      return []; // A relation lookup failure must not block closing.
     }
-    return false;
   };
+  // One lookup of tool+input for every mission observation cited by any asset,
+  // so the web-evidence check costs a single query, not one per asset.
+  const relevant = new Set<string>();
+  for (const a of assets)
+    if (Array.isArray(a.observationIds))
+      for (const id of a.observationIds)
+        if (!obsIds.size || obsIds.has(id)) relevant.add(id);
+  let toolMap = new Map<string, { tool: string; input: string }>();
+  if (relevant.size && typeof s.knowledge?.observationToolsByIds === "function") {
+    try {
+      toolMap = s.knowledge.observationToolsByIds(scope, [...relevant]);
+    } catch {
+      toolMap = new Map();
+    }
+  }
   return assets.map((a) => {
+    const id = String(a.id);
     const ids: string[] = Array.isArray(a.observationIds) ? a.observationIds : [];
-    const depth = obsIds.size
-      ? ids.filter((id) => obsIds.has(id)).length
-      : ids.length;
+    const mine = obsIds.size ? ids.filter((o) => obsIds.has(o)) : ids;
+    const depth = mine.length;
+    const kin = relatedIds(id);
     const surface =
       a.type === "service" ||
       a.type === "url" ||
       ((a.type === "host" || a.type === "domain" || a.type === "ip") &&
-        relatedToSurface(String(a.id)));
-    return { type: String(a.type), key: String(a.key), surface, depth };
+        kin.some((o) => serviceIds.has(o) || urlIds.has(o)));
+    const isWeb =
+      a.type === "url" ||
+      webServiceIds.has(id) ||
+      ((a.type === "host" || a.type === "domain" || a.type === "ip") &&
+        kin.some((o) => urlIds.has(o) || webServiceIds.has(o)));
+    const domain: "web" | null = surface && isWeb ? "web" : null;
+    const probed =
+      domain !== "web"
+        ? true
+        : mine.some((o) => {
+            const t = toolMap.get(o);
+            return t ? isWebEvidenceTool(t.tool, t.input) : false;
+          });
+    return { type: String(a.type), key: String(a.key), surface, depth, domain, probed };
   });
 }
 

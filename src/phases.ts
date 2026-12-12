@@ -158,7 +158,7 @@ function isReverseEngineeringTool(tool: string): boolean {
 // Evidence that stands behind a web claim: an intercepting proxy, a browser
 // driver, or an HTTP client — curl and raw shell HTTP are accepted, the point
 // is that some HTTP evidence exists.
-function isWebEvidenceTool(tool: string, input: string): boolean {
+export function isWebEvidenceTool(tool: string, input: string): boolean {
   const name = String(tool ?? "")
     .trim()
     .toLowerCase();

@@ -1123,6 +1123,30 @@ module.exports = async ({ assert, jiti }) => {
       null,
       "an explicit override bypasses the surface-depth gate",
     );
+    // Domain-aware depth: a web surface touched many times but never with HTTP
+    // evidence is still shallow; the same with HTTP evidence passes; a
+    // non-web surface is not held to the HTTP requirement.
+    assert.match(
+      shallowSurfaceAssetsReason([
+        { type: "url", key: "https://a.test/", surface: true, depth: 4, domain: "web", probed: false },
+      ]),
+      /no HTTP evidence/,
+      "a web surface with observations but no HTTP tool is shallow",
+    );
+    assert.equal(
+      shallowSurfaceAssetsReason([
+        { type: "url", key: "https://a.test/", surface: true, depth: 4, domain: "web", probed: true },
+      ]),
+      null,
+      "a web surface probed with HTTP evidence passes",
+    );
+    assert.equal(
+      shallowSurfaceAssetsReason([
+        { type: "service", key: "ssh:22", surface: true, depth: 3, domain: null, probed: true },
+      ]),
+      null,
+      "a non-web surface is not held to the HTTP requirement",
+    );
 
     // Mission-isolated asset inventory within one shared scope: an entity from
     // mission A's session must not appear in mission B's inventory, and vice
@@ -1163,12 +1187,25 @@ module.exports = async ({ assert, jiti }) => {
     const byKey = Object.fromEntries(surfA.map((a) => [a.key, a]));
     assert.equal(byKey["https://a.iso.test/login"].surface, true, "a url is surface");
     assert.equal(byKey["https://a.iso.test/login"].depth, 1, "depth counts the mission's own obs");
+    assert.equal(byKey["https://a.iso.test/login"].domain, "web", "a url is web domain");
     assert.equal(byKey["a.iso.test"].surface, true, "a host related to a url inherits surface");
+    assert.equal(byKey["a.iso.test"].domain, "web", "a host behind a url inherits the web domain");
     assert.match(
       shallowSurfaceAssetsReason(surfA) || "",
       /Depth is missing/,
       "the shallow single-obs surface assets refuse closing",
     );
+    // A curl observation gives the url HTTP evidence -> probed true.
+    const curlObs = store.recordObservation({
+      id: "obs-iso-curl", sessionId: "ses-isoA", scope, tool: "shell",
+      input: { command: "curl -i https://a.iso.test/login" },
+      output: "HTTP/1.1 200 OK", success: true, timestamp: after,
+    });
+    platform.upsertEntity(scope, { type: "url", key: "https://a.iso.test/login", observationIds: [obsIsoA.id, curlObs.id] });
+    const surfA2 = missionSurfaceAssets({ platform, knowledge: store }, scope, mIsoA, "ses-isoA");
+    const urlA2 = surfA2.find((a) => a.key === "https://a.iso.test/login");
+    assert.equal(urlA2.probed, true, "a url touched by curl is probed for its web domain");
+    assert.ok(urlA2.depth >= 2, "the curl observation adds depth");
   } finally {
     platform.close();
     store.close();

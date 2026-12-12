@@ -208,29 +208,42 @@ export interface SurfaceAssetDepth {
   key: string;
   surface: boolean;
   depth: number;
+  domain?: "web" | null;
+  probed?: boolean;
 }
 
 /**
  * The refusal reason when a mission's assets that carry attack surface
- * (services, urls, or hosts/domains related to one) were only discovered and
- * never probed — exactly one observation. Enumerating a host and moving on is
- * not coverage: the relevant surface must be deepened or marked out of scope.
- * Null when every surface asset was probed, or on override.
+ * (services, urls, or hosts/domains related to one) were not actually probed.
+ * An asset is shallow when it rests on a single observation, or when it speaks
+ * a domain with a proper tool (web → HTTP evidence) that was never used on it —
+ * a generic shell listing is not probing. Enumerating a host and moving on is
+ * not coverage: the relevant surface must be deepened with the right tool or
+ * marked out of scope. Null when every surface asset was probed, or on
+ * override.
  */
 export function shallowSurfaceAssetsReason(
   assets: readonly SurfaceAssetDepth[],
   opts: { override?: boolean; limit?: number } = {},
 ): string | null {
   if (opts.override) return null;
-  const shallow = assets.filter((a) => a.surface && a.depth <= 1);
+  const shallow = assets.filter(
+    (a) => a.surface && (a.depth <= 1 || (a.domain === "web" && a.probed === false)),
+  );
   if (!shallow.length) return null;
   const limit = opts.limit ?? 8;
+  const untooled = shallow.filter(
+    (a) => a.depth > 1 && a.domain === "web" && a.probed === false,
+  ).length;
   const sample = shallow
     .slice(0, limit)
     .map((a) => a.key)
     .join(", ");
   const more = shallow.length > limit ? `, +${shallow.length - limit} more` : "";
-  return `Depth is missing on relevant surface: ${shallow.length} asset(s) with attack surface were only discovered, never probed beyond one observation (${sample}${more}). Deepen the most relevant with the right tools, or mark them out of scope, before closing — or close with an explicit override.`;
+  const toolNote = untooled
+    ? ` ${untooled} of them have observations but no HTTP evidence (an intercepting proxy, a browser driver, or curl) — a generic shell listing is not probing.`
+    : "";
+  return `Depth is missing on relevant surface: ${shallow.length} asset(s) with attack surface were never properly probed (${sample}${more}).${toolNote} Deepen the most relevant with a domain-appropriate tool, or mark them out of scope, before closing — or close with an explicit override.`;
 }
 
 export class TaskStore {

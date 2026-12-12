@@ -386,6 +386,12 @@ module.exports = async ({ assert, jiti }) => {
     key: "example.test",
     observationIds: [proof.id],
   });
+  // A web surface discovered but not probed should drive the surface-depth nudge.
+  platform.upsertEntity(scope, {
+    type: "url",
+    key: "https://example.test/admin",
+    observationIds: [proof.id],
+  });
   const ctrlProof = store.recordObservation({
     id: observationId("ses_ctx", "call-ctrl"),
     sessionId: "ses_ctx",
@@ -430,6 +436,12 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(criticalBlock, "a critical finding is surfaced as a dedicated alert block");
   assert.ok(criticalBlock.text.includes(criticalFinding.id), "the alert names the finding id");
   assert.match(criticalBlock.text, /Tell the operator now/, "the alert directs an immediate report");
+  const surfaceBlock = resumedEvent.system.find(
+    (block) => typeof block?.text === "string" && block.text.startsWith("Surface not yet probed."),
+  );
+  assert.ok(surfaceBlock, "an unprobed web surface drives a surface-depth nudge");
+  assert.ok(surfaceBlock.text.includes("https://example.test/admin"), "the nudge names the unprobed asset");
+  assert.match(surfaceBlock.text, /HTTP evidence/, "the nudge points at the right tool class");
   const resumedText = resumedEvent.system.find((block) => block.text.startsWith("Continuity.")).text;
   assert.ok(resumedText.includes(`(${parentTask.id}) domain:example.test`), "task tree renders parent id and title");
   assert.ok(resumedText.includes(`    [pending] (${childTask.id}) domain:example.test — tls`), "task tree indents nested child under parent");
