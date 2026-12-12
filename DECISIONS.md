@@ -714,3 +714,16 @@ GhidraMCP backend / Ghidra with a loaded program is not running), the Burp-style
 REA_JADX_MCP_JAR. burp's 8% is `control_unavailable` (Burp closed) and upstream
 proxy config. These are environment issues, not harness code; ghidra/burp are
 autostart (PR #7) candidates.
+
+## 2026-12-12 — Autostart never launches a service that is already running
+
+**Decision.** Before the backing-service autostart spawns anything, it probes the
+spec's `readyPort` (loopback TCP). If the port is open the service is already up,
+so the MCP failure is a connection/config problem, not a dead backend: it injects
+a "do NOT start another instance — check the MCP connection" directive instead of
+launching. The burp default spec carries `readyPort: 1337` (Burp's REST API).
+**Why.** The operator saw "it started several Burps": each OpenCode session spawns
+its own stdio MCP bridge (normal), and the autostart had no guard, so a failure
+against an already-running Burp would spawn a duplicate. The retry marker is now
+the neutral "Backing service." so one directive covers both "was started" and
+"already running".

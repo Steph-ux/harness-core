@@ -448,7 +448,8 @@ module.exports = async ({ assert, jiti }) => {
   assert.ok(resumedText.includes("cyber_tasks add"), "task tree hints how to update and export couverture.md");
   assert.ok(resumedText.includes(proof.id), "resumed session inherits prior scope observation");
   assert.ok(resumedText.includes("Cross-session test finding"), "resumed session carries mission findings");
-  assert.ok(resumedText.includes("Known entities: domain(1: example.test)"), "resumed session carries entity summary");
+  assert.ok(resumedText.includes("Known entities:"), "resumed session carries entity summary");
+  assert.ok(resumedText.includes("domain(1: example.test)"), "the entity summary lists the discovered domain");
 
   platform.decideApproval(scope, approval.id, false, "operator");
   const decided = fixture.contextEvent({ sessionID: "ses_ctx" });

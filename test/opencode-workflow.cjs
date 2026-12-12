@@ -1326,7 +1326,7 @@ module.exports = async ({ assert, jiti, skip }) => {
     const svcEvent = fixture.contextEvent({ sessionID: "ses_original" });
     await fixture.hooks.get("context")(svcEvent);
     const retryBlock = svcEvent.system.find(
-      (b) => typeof b?.text === "string" && b.text.startsWith("Service started."),
+      (b) => typeof b?.text === "string" && b.text.startsWith("Backing service."),
     );
     assert.ok(retryBlock, "a failed MCP call with a matching spec injects a retry directive");
     assert.match(retryBlock.text, /burp/, "the retry directive names the started service");
@@ -1335,7 +1335,7 @@ module.exports = async ({ assert, jiti, skip }) => {
     const svcEvent2 = fixture.contextEvent({ sessionID: "ses_original" });
     await fixture.hooks.get("context")(svcEvent2);
     assert.equal(
-      svcEvent2.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Service started.")),
+      svcEvent2.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Backing service.")),
       false,
       "the retry directive is injected once, not every turn",
     );
@@ -1380,10 +1380,51 @@ module.exports = async ({ assert, jiti, skip }) => {
     const ghostEvent = fixture.contextEvent({ sessionID: "ses_original" });
     await fixture.hooks.get("context")(ghostEvent);
     assert.equal(
-      ghostEvent.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Service started.")),
+      ghostEvent.system.some((b) => typeof b?.text === "string" && b.text.startsWith("Backing service.")),
       false,
       "no autostart (and no directive) when the launch binary is not available",
     );
+
+    // Already running: when the spec's readyPort is open, the service is up, so
+    // a failure is a connection problem — never launch a second instance.
+    const net = require("node:net");
+    const guardSrv = net.createServer();
+    await new Promise((resolve) => guardSrv.listen(0, "127.0.0.1", resolve));
+    const openPort = guardSrv.address().port;
+    const guardSpecFile = path.join(state, "service-specs.json");
+    fs.writeFileSync(
+      guardSpecFile,
+      JSON.stringify([
+        {
+          id: "proxyguard",
+          toolMatch: "(?:^|__)proxyx",
+          errorMatch: "control_unavailable",
+          launch: ["true"],
+          readyPort: openPort,
+        },
+      ]),
+    );
+    // Force a distinct mtime so the spec cache (keyed on mtime) reloads even if
+    // the prior write landed in the same filesystem tick.
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(guardSpecFile, future, future);
+    await fixture.hooks.get("execute.after")({
+      tool: "mcp__proxyx__health",
+      sessionID: "ses_original",
+      id: "proxyx-fail",
+      input: {},
+      status: "error",
+      error: { message: '{"ok": false, "error": "control_unavailable"}' },
+    });
+    const guardEvent = fixture.contextEvent({ sessionID: "ses_original" });
+    await fixture.hooks.get("context")(guardEvent);
+    guardSrv.close();
+    const guardBlock = guardEvent.system.find(
+      (b) => typeof b?.text === "string" && b.text.startsWith("Backing service."),
+    );
+    assert.ok(guardBlock, "a failure on an already-listening service still injects guidance");
+    assert.match(guardBlock.text, /already running/, "it says the service is already up, not that it was started");
+    assert.match(guardBlock.text, /do NOT start another/, "it forbids launching a second instance");
   } finally {
     if (savedToolHome === undefined) delete process.env.HARNESS_TOOL_HOME;
     else process.env.HARNESS_TOOL_HOME = savedToolHome;
