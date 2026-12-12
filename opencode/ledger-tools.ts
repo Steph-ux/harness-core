@@ -24,15 +24,19 @@ const ASSET_ENTITY_TYPES = [
   "person",
 ] as const;
 
-export function collectMissionEntities(
+/**
+ * A mission's own observation ids: those of every session bound to it plus the
+ * calling one — not a time window (which captures another engagement active in
+ * the same scope) nor only the calling session (which misses the mission's
+ * other sessions). Cut off at mission creation when prior missions share the
+ * scope. This is what makes a shared-directory scope isolate per mission.
+ */
+export function missionObservationIds(
   s: { platform?: any; knowledge?: any; ensureSession?: any },
   scope: string,
   mission: any,
   sessionID?: string,
-  selectedTypes?: readonly string[],
-): any[] {
-  if (typeof s.platform?.entities !== "function") return [];
-  const typesToQuery = selectedTypes?.length ? selectedTypes : ASSET_ENTITY_TYPES;
+): { obsIds: Set<string>; isolated: boolean; missionStart: number } {
   const missionStart = mission?.createdAt ? Date.parse(mission.createdAt) : NaN;
   const isolated = Boolean(
     mission &&
@@ -45,11 +49,6 @@ export function collectMissionEntities(
         ? s.ensureSession(sessionID, scope)
         : sessionID
       : "";
-  // The mission's own observations are those of every session bound to it plus
-  // the calling one — not a time window (which captures another engagement
-  // active in the same scope) nor only the calling session (which misses the
-  // mission's other sessions). This is what makes a shared-directory scope
-  // isolate per mission.
   const missionSessions = new Set<string>();
   if (mission) {
     if (resolvedSessionId) missionSessions.add(resolvedSessionId);
@@ -61,25 +60,40 @@ export function collectMissionEntities(
       /* Binding lookup is best-effort. */
     }
   }
-  let missionObsIds = new Set<string>();
-  if (mission && missionSessions.size &&
-      typeof s.knowledge?.observationIdsForSessions === "function") {
+  let obsIds = new Set<string>();
+  if (
+    mission &&
+    missionSessions.size &&
+    typeof s.knowledge?.observationIdsForSessions === "function"
+  ) {
     try {
-      // When prior missions share the scope, cut off work older than this
-      // mission so a session reused across missions does not leak its past.
       const since =
         isolated && Number.isFinite(missionStart) && mission?.createdAt
           ? String(mission.createdAt)
           : undefined;
-      missionObsIds = s.knowledge.observationIdsForSessions(
+      obsIds = s.knowledge.observationIdsForSessions(
         scope,
         [...missionSessions],
         since,
       );
     } catch {
-      missionObsIds = new Set<string>();
+      obsIds = new Set<string>();
     }
   }
+  return { obsIds, isolated, missionStart };
+}
+
+export function collectMissionEntities(
+  s: { platform?: any; knowledge?: any; ensureSession?: any },
+  scope: string,
+  mission: any,
+  sessionID?: string,
+  selectedTypes?: readonly string[],
+): any[] {
+  if (typeof s.platform?.entities !== "function") return [];
+  const typesToQuery = selectedTypes?.length ? selectedTypes : ASSET_ENTITY_TYPES;
+  const { obsIds: missionObsIds, isolated, missionStart } =
+    missionObservationIds(s, scope, mission, sessionID);
   const seen = new Set<string>();
   const out: any[] = [];
   for (const type of typesToQuery) {
@@ -109,6 +123,62 @@ export function collectMissionEntities(
     }
   }
   return out;
+}
+
+export interface SurfaceAsset {
+  type: string;
+  key: string;
+  surface: boolean;
+  depth: number;
+}
+
+/**
+ * Each of a mission's assets with whether it has attack surface (it is a
+ * service/url, or a host/domain/ip related to one) and how deep it was probed
+ * (the number of the mission's own observations that cite it). The depth gate
+ * uses this to refuse closing while a surface-bearing asset was only
+ * discovered, never probed.
+ */
+export function missionSurfaceAssets(
+  s: { platform?: any; knowledge?: any; ensureSession?: any },
+  scope: string,
+  mission: any,
+  sessionID?: string,
+): SurfaceAsset[] {
+  const assets = collectMissionEntities(s, scope, mission, sessionID);
+  if (!assets.length) return [];
+  const { obsIds } = missionObservationIds(s, scope, mission, sessionID);
+  // Ids that are themselves surface (service/url); a host/domain/ip is surface
+  // when a relation connects it to one of these.
+  const surfaceIds = new Set<string>(
+    assets
+      .filter((a) => a.type === "service" || a.type === "url")
+      .map((a) => String(a.id)),
+  );
+  const relatedToSurface = (id: string): boolean => {
+    if (typeof s.platform?.relations !== "function") return false;
+    try {
+      for (const rel of s.platform.relations(scope, id)) {
+        const other = rel.source === id ? rel.target : rel.source;
+        if (surfaceIds.has(String(other))) return true;
+      }
+    } catch {
+      /* A relation lookup failure must not block closing. */
+    }
+    return false;
+  };
+  return assets.map((a) => {
+    const ids: string[] = Array.isArray(a.observationIds) ? a.observationIds : [];
+    const depth = obsIds.size
+      ? ids.filter((id) => obsIds.has(id)).length
+      : ids.length;
+    const surface =
+      a.type === "service" ||
+      a.type === "url" ||
+      ((a.type === "host" || a.type === "domain" || a.type === "ip") &&
+        relatedToSurface(String(a.id)));
+    return { type: String(a.type), key: String(a.key), surface, depth };
+  });
 }
 
 function assertOptionalLedgerId(value: unknown, kind: string): void {

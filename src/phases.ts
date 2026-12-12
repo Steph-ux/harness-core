@@ -208,6 +208,42 @@ export function findingToolGateReason(
   return null;
 }
 
+// A reference names a CVE; a proof exercises it. This separates the two.
+const CVE_RE = /\bCVE-\d{4}-\d{3,7}\b/i;
+
+// Desk-work tools: they look a CVE up, read an advisory or a PoC, search the
+// web — none of them touch the target. A CVE claim that rests only on these is
+// a version guess, not a verified vulnerability.
+function isCveLookupOnlyTool(tool: string): boolean {
+  const name = String(tool ?? "")
+    .trim()
+    .toLowerCase();
+  if (/(?:^|__)(?:cyber_cve|cve_cli|searchsploit|websearch|webfetch)(?:__|[._]|$)/i.test(name))
+    return true;
+  return /^(?:cyber_cve|cve_cli|searchsploit|websearch|websearch_cli|webfetch|read|write|edit|grep|glob|ls|cat|exa)$/i.test(
+    name,
+  );
+}
+
+/**
+ * The refusal reason when a finding asserts a CVE but no successful
+ * reproduction observation actually exercised the target — every proof is a
+ * lookup, a version banner or an advisory read. A verified vulnerability needs
+ * a reproduction that ran against the target (a PoC/exploit/scanner probe), not
+ * a desk match. Null when the claim names no CVE, so other findings pass
+ * untouched; also null once at least one non-lookup reproduction exists.
+ */
+export function findingCveGateReason(
+  claim: string,
+  reproduction: readonly FindingEvidenceObservation[],
+): string | null {
+  if (!CVE_RE.test(String(claim ?? ""))) return null;
+  const ok = reproduction.filter((o) => o.success);
+  const exercisedTarget = ok.some((o) => !isCveLookupOnlyTool(o.tool));
+  if (exercisedTarget) return null;
+  return "A finding that asserts a CVE must cite a reproduction that exercised the target (a PoC, exploit or active scanner probe), not only a CVE lookup, version banner or advisory read. Verify it on the target before claiming it, or lower the claim to a suspected/version-based observation.";
+}
+
 export function detectPhase(input: PhaseInput): OffensivePhase {
   const tools = new Set(input.toolsUsed);
   let reconCount = 0;

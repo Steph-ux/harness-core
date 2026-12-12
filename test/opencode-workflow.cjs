@@ -1251,6 +1251,57 @@ module.exports = async ({ assert, jiti, skip }) => {
       "a web finding proven with curl over https is accepted (curl counts)",
     );
 
+    // CVE gate: a finding that names a CVE but is proven only by a CVE lookup /
+    // version banner is refused; the same claim reproduced on the target with
+    // an exploit is accepted. A non-web, non-RE target isolates this from the
+    // domain gate.
+    const cveProposal = (repro, neg) => ({
+      missionId: m.id,
+      title: "SMB service affected by CVE-2024-12345",
+      severity: "high",
+      description: "Version-affected service.",
+      limitations: "Local bench.",
+      evidence: [repro.id, neg.id],
+      sources: [],
+      checks: [
+        { observationId: repro.id, contains: "REPRO", purpose: "reproduction" },
+        { observationId: neg.id, contains: "TEMOIN", purpose: "negative-control" },
+      ],
+    });
+    const cveLookupRepro = obsTool(
+      "obs-gate-cve-lookup",
+      "cyber_cve",
+      { cve: "CVE-2024-12345" },
+      "REPRO NVD says version 1.2.3 is affected by CVE-2024-12345",
+    );
+    const cveLookupNeg = obsTool(
+      "obs-gate-cve-lookup-neg",
+      "cyber_cve",
+      { cve: "CVE-2024-12345" },
+      "TEMOIN fixed version 1.2.4 not listed",
+    );
+    assert.throws(
+      () => platform.createFinding(scope, cveProposal(cveLookupRepro, cveLookupNeg)),
+      /must cite a reproduction that exercised the target/,
+      "a CVE finding proven only by a lookup/version banner is refused",
+    );
+    const cveExploitRepro = obsTool(
+      "obs-gate-cve-exploit",
+      "cyber_process",
+      { command: "python3 exploit.py 10.0.0.5" },
+      "REPRO payload executed, CVE-2024-12345 gave a remote shell on 10.0.0.5",
+    );
+    const cveExploitNeg = obsTool(
+      "obs-gate-cve-exploit-neg",
+      "cyber_process",
+      { command: "python3 exploit.py 10.0.0.6" },
+      "TEMOIN patched host refused the payload",
+    );
+    assert.ok(
+      platform.createFinding(scope, cveProposal(cveExploitRepro, cveExploitNeg)).id,
+      "a CVE finding reproduced on the target with an exploit is accepted",
+    );
+
     // Backing-service autostart: a failed MCP call whose error matches an
     // operator spec starts the service and nudges a retry on the next turn.
     fs.writeFileSync(
