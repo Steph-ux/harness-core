@@ -457,6 +457,36 @@ export class KnowledgeStore implements StorePort {
     return out;
   }
   /**
+   * The tool and redacted input of specific observations, by id. Lets a caller
+   * tell which tool probed an asset without pulling whole observation rows.
+   */
+  observationToolsByIds(
+    scope: string,
+    ids: readonly string[],
+  ): Map<string, { tool: string; input: string }> {
+    this.open();
+    scopeCheck(scope);
+    const out = new Map<string, { tool: string; input: string }>();
+    const list = [...new Set(ids)].filter((s) => typeof s === "string" && s);
+    if (!list.length) return out;
+    const CHUNK = 400;
+    for (let i = 0; i < list.length; i += CHUNK) {
+      const slice = list.slice(i, i + CHUNK);
+      const placeholders = slice.map(() => "?").join(",");
+      const rows = this.db
+        .prepare(
+          `SELECT id, tool, input FROM observations WHERE scope=? AND id IN (${placeholders})`,
+        )
+        .all(scope, ...slice) as { id: string; tool: string; input: string }[];
+      for (const row of rows)
+        out.set(String(row.id), {
+          tool: String(row.tool ?? ""),
+          input: String(row.input ?? ""),
+        });
+    }
+    return out;
+  }
+  /**
    * Compact full-session tool & CVE input summary so investigation directives
    * keep memory of earlier recon/CVE/binary tools beyond a 200-row sliding window.
    */

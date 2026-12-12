@@ -688,3 +688,29 @@ searchsploit/websearch/webfetch/read…), both host-neutral.
 **Cost.** The CVE gate keys on tool identity, so a real exploit wrapped in an
 unrecognised tool name would need that tool added to the non-lookup set; the
 surface gate depends on relations being recorded to mark a host surface.
+
+## 2026-12-12 — Depth is domain-aware; a web surface needs HTTP evidence
+
+**Problem (measured).** 93% of discovered hosts/domains had a single
+observation; the agent enumerates then moves on. Tools are available (11/12 MCP
+enabled, rea/playwright/burp demonstrably reachable) — OpenCode does not block.
+The gap was the harness: it advised but never made the agent *use* a
+domain-appropriate tool on a surface.
+
+**Decision.** The surface-depth gate is now domain-aware. An asset with attack
+surface is "probed" only when touched with a tool appropriate to its domain —
+for web (a url, a web service, or a host/domain bound to one) that means HTTP
+evidence (an intercepting proxy, a browser driver, or curl via
+`isWebEvidenceTool`), not a generic shell listing. A web surface left without
+HTTP evidence blocks closing even when it has several observations. A
+mid-mission nudge re-injects the same signal every turn so enumerate-and-move-on
+is interrupted, not only blocked at close. Non-web surface carries no tool
+requirement the gate can name (fail-open).
+
+**MCP health (same investigation).** exa self-resolved (401s predate the key).
+ghidra is persistently down — `BACKEND_UNAVAILABLE` at 127.0.0.1:8080 (the
+GhidraMCP backend / Ghidra with a loaded program is not running), the Burp-style
+"open the service" case. rea's 19% is mostly 60s timeouts plus a missing
+REA_JADX_MCP_JAR. burp's 8% is `control_unavailable` (Burp closed) and upstream
+proxy config. These are environment issues, not harness code; ghidra/burp are
+autostart (PR #7) candidates.

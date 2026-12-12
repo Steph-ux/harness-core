@@ -1103,6 +1103,9 @@ export default {
     // the active mission's map at most once per interval, best-effort.
     const coverageSyncAt = new Map<string, number>();
     const COVERAGE_SYNC_MS = 60_000;
+    // The surface-depth nudge is recomputed on the coverage-sync cadence (it
+    // walks relations + observations) and re-injected every turn from here.
+    const surfaceNudgeBySession = new Map<string, string>();
 
     // Backing-service autostart: when an MCP tool fails because its server is
     // not running, start it (detached) from the operator's editable config, so
@@ -1402,7 +1405,59 @@ export default {
             } catch {
               /* Best-effort; an explicit cyber_tasks export surfaces errors. */
             }
+            // Recompute which relevant surface is still unprobed, so the model
+            // is reminded to reach for the right tool before it moves on —
+            // rather than enumerating and leaving.
+            try {
+              const surf = missionSurfaceAssets(
+                { platform, knowledge, ensureSession },
+                scope,
+                mission,
+                event.sessionID,
+              );
+              const shallow = surf.filter(
+                (a: any) =>
+                  a.surface &&
+                  (a.depth <= 1 || (a.domain === "web" && a.probed === false)),
+              );
+              if (shallow.length) {
+                const names = shallow
+                  .slice(0, 8)
+                  .map((a: any) => a.key)
+                  .join(", ");
+                const web = shallow.some((a: any) => a.domain === "web");
+                const hint = web
+                  ? " For web surface use HTTP evidence — an intercepting proxy, a browser driver, or curl (e.g. burpsuite, playwright, chrome-devtools) — not a generic shell listing."
+                  : "";
+                surfaceNudgeBySession.set(
+                  event.sessionID,
+                  `${shallow.length} relevant asset(s) with attack surface are still only discovered, not probed: ${names}. Deepen the most relevant with a domain-appropriate tool before moving on, or mark them out of scope.${hint}`,
+                );
+              } else {
+                surfaceNudgeBySession.delete(event.sessionID);
+              }
+            } catch {
+              /* The nudge is best-effort. */
+            }
           }
+        }
+        // Surface-depth nudge: re-injected every turn while relevant surface is
+        // unprobed, so enumerate-and-move-on is interrupted, not only blocked
+        // at close.
+        {
+          const SURFACE_MARKER = "Surface not yet probed.";
+          const existingSurface = event.system.findIndex(
+            (block: any) =>
+              typeof block?.text === "string" &&
+              block.text.startsWith(SURFACE_MARKER),
+          );
+          if (existingSurface >= 0) event.system.splice(existingSurface, 1);
+          const nudge = surfaceNudgeBySession.get(event.sessionID);
+          if (nudge)
+            event.system.splice(1, 0, {
+              type: "text",
+              text: `${SURFACE_MARKER} ${nudge}`,
+            });
         }
         // The investigation arbiter reads the state once per turn. The summary
         // gates the conclusion; the assembled state drives the injected block.
