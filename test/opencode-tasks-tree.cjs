@@ -1089,10 +1089,45 @@ module.exports = async ({ assert, jiti }) => {
       "an explicit override closes despite incomplete coverage",
     );
 
+    // Surface-depth gate: an asset with attack surface left at a single
+    // observation refuses closing; probed or non-surface assets pass; override
+    // bypasses.
+    const { shallowSurfaceAssetsReason } = jiti(path.join(CORE, "src", "tasks.ts"));
+    assert.equal(shallowSurfaceAssetsReason([]), null, "no assets never blocks");
+    assert.match(
+      shallowSurfaceAssetsReason([
+        { type: "url", key: "https://a.test/login", surface: true, depth: 1 },
+      ]),
+      /Depth is missing on relevant surface/,
+      "a surface asset at a single observation refuses closing",
+    );
+    assert.equal(
+      shallowSurfaceAssetsReason([
+        { type: "url", key: "https://a.test/login", surface: true, depth: 3 },
+      ]),
+      null,
+      "a probed surface asset passes",
+    );
+    assert.equal(
+      shallowSurfaceAssetsReason([
+        { type: "domain", key: "dead.a.test", surface: false, depth: 1 },
+      ]),
+      null,
+      "a shallow asset with no surface does not block (it is not relevant)",
+    );
+    assert.equal(
+      shallowSurfaceAssetsReason(
+        [{ type: "service", key: "ssh:22", surface: true, depth: 1 }],
+        { override: true },
+      ),
+      null,
+      "an explicit override bypasses the surface-depth gate",
+    );
+
     // Mission-isolated asset inventory within one shared scope: an entity from
     // mission A's session must not appear in mission B's inventory, and vice
     // versa — this is what makes a single working directory isolate per mission.
-    const { collectMissionEntities } = jiti(
+    const { collectMissionEntities, missionSurfaceAssets } = jiti(
       path.join(CORE, "opencode", "ledger-tools.ts"),
     );
     const mIsoA = platform.createMission(scope, "Iso A", "Local fixtures only");
@@ -1111,7 +1146,7 @@ module.exports = async ({ assert, jiti }) => {
       id: "obs-iso-b", sessionId: "ses-isoB", scope, tool: "shell", input: {},
       output: "host B discovered", success: true, timestamp: after,
     });
-    platform.upsertEntity(scope, { type: "host", key: "a.iso.test", observationIds: [obsIsoA.id] });
+    const hostA = platform.upsertEntity(scope, { type: "host", key: "a.iso.test", observationIds: [obsIsoA.id] });
     platform.upsertEntity(scope, { type: "host", key: "b.iso.test", observationIds: [obsIsoB.id] });
     const invA = collectMissionEntities({ platform, knowledge: store }, scope, mIsoA, "ses-isoA").map((e) => e.key);
     const invB = collectMissionEntities({ platform, knowledge: store }, scope, mIsoB, "ses-isoB").map((e) => e.key);
@@ -1119,6 +1154,21 @@ module.exports = async ({ assert, jiti }) => {
     assert.equal(invA.includes("b.iso.test"), false, "mission A inventory excludes mission B's asset");
     assert.ok(invB.includes("b.iso.test"), "mission B inventory holds its own asset");
     assert.equal(invB.includes("a.iso.test"), false, "mission B inventory excludes mission A's asset");
+
+    // Surface + depth: a url is surface, and the host related to it becomes
+    // surface too; depth counts the mission's own observations.
+    const urlA = platform.upsertEntity(scope, { type: "url", key: "https://a.iso.test/login", observationIds: [obsIsoA.id] });
+    platform.relate(scope, { from: hostA.id, to: urlA.id, kind: "serves", observationIds: [obsIsoA.id] });
+    const surfA = missionSurfaceAssets({ platform, knowledge: store }, scope, mIsoA, "ses-isoA");
+    const byKey = Object.fromEntries(surfA.map((a) => [a.key, a]));
+    assert.equal(byKey["https://a.iso.test/login"].surface, true, "a url is surface");
+    assert.equal(byKey["https://a.iso.test/login"].depth, 1, "depth counts the mission's own obs");
+    assert.equal(byKey["a.iso.test"].surface, true, "a host related to a url inherits surface");
+    assert.match(
+      shallowSurfaceAssetsReason(surfA) || "",
+      /Depth is missing/,
+      "the shallow single-obs surface assets refuse closing",
+    );
   } finally {
     platform.close();
     store.close();

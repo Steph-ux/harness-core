@@ -289,9 +289,8 @@ export default {
     const { KnowledgeStore } = await importFresh(
       path.join(coreRoot(), "src", "store.ts"),
     );
-    const { TaskStore, coverageCloseReason } = await importFresh(
-      path.join(coreRoot(), "src", "tasks.ts"),
-    );
+    const { TaskStore, coverageCloseReason, shallowSurfaceAssetsReason } =
+      await importFresh(path.join(coreRoot(), "src", "tasks.ts"));
     const {
       parseServiceSpecs,
       matchServiceSpec,
@@ -2181,7 +2180,7 @@ export default {
       addLedgerTools,
       exportCoverageMaps,
       seedCoverageProfile,
-      collectMissionEntities,
+      missionSurfaceAssets,
     } = await importFresh(path.join(coreRoot(), "opencode", "ledger-tools.ts"));
     const { TASK_TREE_RPC_DEFINITION, buildTaskTreeSnapshot } = await importFresh(
       path.join(coreRoot(), "opencode", "task-rpc-contract.ts"),
@@ -3232,16 +3231,19 @@ export default {
             // Count only this mission's own assets (not the whole shared
             // scope), so the depth gate matches the mission's coverage map.
             let missionAssetCount = 0;
+            let surfaceAssets: any[] = [];
             try {
               const closingMission = platform.mission(scope, id);
-              missionAssetCount = collectMissionEntities(
+              surfaceAssets = missionSurfaceAssets(
                 { platform, knowledge, ensureSession },
                 scope,
                 closingMission,
                 context.sessionID,
-              ).length;
+              );
+              missionAssetCount = surfaceAssets.length;
             } catch {
               missionAssetCount = 0;
+              surfaceAssets = [];
             }
             const covReason = coverageCloseReason(
               taskStore.list(scope, id),
@@ -3250,6 +3252,13 @@ export default {
               { override: input.override === true },
             );
             if (covReason) throw new Error(covReason);
+            // Depth gate: relevant surface (services, urls, hosts behind them)
+            // may not be left at a single observation — enumerate-and-move-on
+            // is not coverage.
+            const depthReason = shallowSurfaceAssetsReason(surfaceAssets, {
+              override: input.override === true,
+            });
+            if (depthReason) throw new Error(depthReason);
             await assertOperatorDecision(ctx, context, `close:${id}`);
             return {
               content: JSON.stringify(platform.closeMission(scope, id, input.reason)),

@@ -662,3 +662,29 @@ operator's single-directory workflow or the directory-derived scope.
 **Cost.** A closed mission loses its session bindings, so the filter applies to
 active or resumed missions (exactly when the inventory and gate are used); the
 per-type entity query cap (200) still bounds very large inventories.
+
+## 2026-12-12 — Two gates: deepen relevant surface, and prove a CVE on the target
+
+**Problem (measured on real sessions).** 582/628 (93%) of discovered host/domain
+entities had exactly one observation — enumerated, never probed. 2643 distinct
+CVEs were identified but ≥61% never appeared in any exploit/test context, only
+in lookups/version banners; only 21 findings ever cited a CVE. The harness
+injected advice but gated neither depth nor verification, so compliance was
+model-dependent.
+
+**Decision.**
+1. *Surface-depth gate* (`shallowSurfaceAssetsReason`, fed by
+   `missionSurfaceAssets`): a mission may not close while an asset with attack
+   surface (a service/url, or a host/domain/ip related to one) sits at a single
+   observation. Relevance = has surface; override bypasses.
+2. *CVE gate* (`findingCveGateReason` in `createFinding`): a finding that names a
+   CVE must cite a reproduction that exercised the target (a PoC, exploit or
+   active scanner probe), not a CVE lookup, version banner or advisory read.
+
+**Why.** These are the enforcement points that bite — close and finding
+creation — rather than advisory injection. Surface is read from the entity
+graph; a CVE lookup is read from the reproduction tool (cyber_cve/cve_cli/
+searchsploit/websearch/webfetch/read…), both host-neutral.
+**Cost.** The CVE gate keys on tool identity, so a real exploit wrapped in an
+unrecognised tool name would need that tool added to the non-lookup set; the
+surface gate depends on relations being recorded to mark a host surface.

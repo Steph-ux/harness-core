@@ -203,6 +203,36 @@ export function coverageCloseReason(
   return null;
 }
 
+export interface SurfaceAssetDepth {
+  type: string;
+  key: string;
+  surface: boolean;
+  depth: number;
+}
+
+/**
+ * The refusal reason when a mission's assets that carry attack surface
+ * (services, urls, or hosts/domains related to one) were only discovered and
+ * never probed — exactly one observation. Enumerating a host and moving on is
+ * not coverage: the relevant surface must be deepened or marked out of scope.
+ * Null when every surface asset was probed, or on override.
+ */
+export function shallowSurfaceAssetsReason(
+  assets: readonly SurfaceAssetDepth[],
+  opts: { override?: boolean; limit?: number } = {},
+): string | null {
+  if (opts.override) return null;
+  const shallow = assets.filter((a) => a.surface && a.depth <= 1);
+  if (!shallow.length) return null;
+  const limit = opts.limit ?? 8;
+  const sample = shallow
+    .slice(0, limit)
+    .map((a) => a.key)
+    .join(", ");
+  const more = shallow.length > limit ? `, +${shallow.length - limit} more` : "";
+  return `Depth is missing on relevant surface: ${shallow.length} asset(s) with attack surface were only discovered, never probed beyond one observation (${sample}${more}). Deepen the most relevant with the right tools, or mark them out of scope, before closing — or close with an explicit override.`;
+}
+
 export class TaskStore {
   constructor(private stateRoot: string) {
     fs.mkdirSync(stateRoot, { recursive: true });

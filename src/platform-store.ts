@@ -19,7 +19,7 @@ import {
   type SourceSpec,
 } from "./platform-types";
 import { assertPlainPath, hash, json, newId, now, redactText } from "./util";
-import { findingToolGateReason } from "./phases";
+import { findingToolGateReason, findingCveGateReason } from "./phases";
 import { memoryFragment, memoryQuery, rankMemory } from "./memory-ranking";
 
 const identifier = (value: string) => {
@@ -1582,17 +1582,23 @@ export class PlatformStore {
         .filter((c) => c.purpose === "reproduction")
         .map((c) => c.observationId),
     );
-    const gateReason = findingToolGateReason(
-      observations
-        .filter((o) => reproIds.has(o.id))
-        .map((o) => ({
-          tool: o.tool,
-          input: json(o.input),
-          output: o.output,
-          success: o.success,
-        })),
-    );
+    const reproObs = observations
+      .filter((o) => reproIds.has(o.id))
+      .map((o) => ({
+        tool: o.tool,
+        input: json(o.input),
+        output: o.output,
+        success: o.success,
+      }));
+    const gateReason = findingToolGateReason(reproObs);
     if (gateReason) throw new Error(gateReason);
+    // CVE gate: a claim that names a CVE must be reproduced against the target,
+    // not asserted from a lookup or a version banner.
+    const cveReason = findingCveGateReason(
+      `${p.title ?? ""}\n${p.description ?? ""}`,
+      reproObs,
+    );
+    if (cveReason) throw new Error(cveReason);
     const id = `F-${newId().slice(0, 18)}`,
       confidence = Math.min(
         0.75,
