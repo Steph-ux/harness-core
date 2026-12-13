@@ -49,8 +49,17 @@ requests and one final read are the maximum bounded proof.
 
 The report names the violated invariant, the exact transition, the positive
 baseline, the mutated request, the negative control, and the postcondition read.
-If persistence or impact cannot be demonstrated, classify it as a candidate and
-leave the logic CVE unconfirmed.
+
+Separate three failure modes instead of collapsing them into one weak
+"candidate": (a) **unverified** — the workflow is reachable but you did not yet
+mutate and read back; owe that attempt before conceding, since the live flow is
+the sanctioned, safely-bounded target here (1 XOF / 0.01). (b)
+**exploit-path-unreachable** — the workflow step is closed or the approved test
+identity cannot complete the flow (feature disabled, endpoint `404`, checkout
+down); name the surface that must reopen, do not call it a failed test. (c)
+**candidate** — the mutation ran and a signal exists but persistence or impact
+could not be demonstrated. Only (c) leaves a demonstrated-but-unproven logic
+CVE; (b) is a scope/surface fact, not a weak finding.
 
 ### Transition edges (one per attempt)
 

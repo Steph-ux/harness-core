@@ -110,7 +110,9 @@ Before calling `cyber_finding action="create"` (especially for `medium`/`high`/`
 
 Whenever reconnaissance exposes a versioned service, CMS, plugin, or runtime (`httpx -tech-detect`, headers, JS bundles, `nmap -sV`):
 1. Run `cyber_cve` (`action="search"` with `technology` + `version`, or `action="lookup"` with `cve="CVE-YYYY-NNNN"` or OSV `ecosystem` + `package`) before closing analysis.
-2. When an advisory matches the deployed version but standard verification does not reproduce, transition to `harness-component-cve` to reproduce the exact public build in an isolated local sandbox (`/tmp/cve-lab-*` container or native runtime) and diagnose whether a WAF rule, configuration flag, route prerequisite, or distro backport explains the difference.
+2. **Do not stop at the version banner.** Before conceding a `candidate`, run one non-destructive live probe (`harness-component-cve` step 1b): request the route the advisory names, capture the version-specific behaviour that separates the vulnerable build from a patched one, and pair it with a negative control (a route the advisory does not cover, or a patched peer). A benign canary — OOB callback, reflected marker, auth-bypass read — is allowed; a fuzz/crash/write payload against the live host is not. A reachability + differential + control that holds is `confirmed-reachable` (exploitation not performed), which outranks a bare banner.
+3. If the vulnerable route is **absent or closed** on the live host (feature disabled, endpoint `404`), classify `exploit-path-unreachable` and name the surface that would have to reopen — a closed surface is not a failed test.
+4. When an advisory matches the deployed version and the route is reachable but standard verification does not reproduce, transition to `harness-component-cve` to reproduce the exact public build in an isolated local sandbox (`/tmp/cve-lab-*` container or native runtime) and diagnose whether a WAF rule, configuration flag, route prerequisite, or distro backport explains the difference.
 
 ### Finding packet
 

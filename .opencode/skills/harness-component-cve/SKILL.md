@@ -9,7 +9,11 @@ Source: patch diff, white-box reachability, black-box canary. A NVD row is a lea
 
 ## Gate
 
-The component (plugin, theme, WHMCS/Plesk/XenForo module, service binary, container image) must already be in evidence or on an approved public registry. Every command goes through `cyber_process` with `argv`. Do not build a shell string. **Lab only.** Never fuzz the live engagement host. No proprietary source outside boundaries. No public exploit PoC against production.
+The component (plugin, theme, WHMCS/Plesk/XenForo module, service binary, container image) must already be in evidence or on an approved public registry. Every command goes through `cyber_process` with `argv`. Do not build a shell string.
+
+**No destructive testing against production.** The live engagement host is never a fuzz target, and a public exploit PoC is never run against it. A lab is the only target for fuzzing, adaptive payloads, and any crash / RCE / file-write proof.
+
+**But a version match is not the end of the work.** Before you downgrade a confirmed version to an unverified candidate, you owe one **non-destructive live probe** — reachability plus a version differential, with a benign canary — because confirming the vulnerable code path is actually reachable is itself evidence (`confirmed-reachable`), and a bare NVD banner is not. That probe is allowed and expected on the live host (step 1b); only fuzzing and exploit PoCs are not. No proprietary source outside boundaries.
 
 ## Steps
 
@@ -22,6 +26,24 @@ cyber_process argv=["trivy","fs","<evidence-dir>"]
 ```
 
 Record name + version as written (`Plesk 18.0.81`, `XenForo 2.1.10 P2`). One inventory observation. If Trivy flagged a CVE, cite it; otherwise `no NVD CVE at this version`.
+
+### 1b. Safe live verification — non-destructive, before you concede "unverified"
+
+Run this when a lab cannot be built (no container runtime, component not publicly installable) **or** before investing in a lab. It confirms the vulnerable code path is reachable on the live host **without triggering the sink** — no fuzzing, no crash/write/RCE payload.
+
+1. **Reachability + version differential.** Request the route the advisory names and capture the version-specific behavior (header, response shape, error string, asset hash) that separates the vulnerable build from a patched one:
+
+```
+cyber_process argv=["curl","-sS","-D","-","-o","/dev/null","<url>/<advisory-path>"]
+```
+
+2. **Benign canary only**, when the sink class permits a read-only or out-of-band confirmation that causes no state change: an SSRF to your own `burpsuite.collaborator_generate_payload` host, a reflected marker `CVE-CANARY-<id>`, or an auth-bypass **read**. One marker, one request. Never a write/crash/RCE payload against production.
+
+3. **Negative control.** The same probe against a route or parameter the advisory does not cover — or a known-patched peer host — must not show the version-specific behavior. Without this control the live probe is a lead, not `confirmed-reachable`.
+
+If the vulnerable route is **absent or closed** on the live host (the posting form is down, the endpoint `404`s, the feature is disabled), stop and record `exploit-path-unreachable`. A surface that does not currently exist cannot carry a confirmed finding — that is the honest classification, not a failed test. Re-check if the surface reopens.
+
+Outcome tiers: a successful reachability + differential + control is `confirmed-reachable` (the finding states exploitation was **not** performed, by safety/scope); a bare version banner with no reachable probe stays a `version-only candidate`; a closed route is `exploit-path-unreachable`. Full exploit proof still requires the lab (steps 2–6).
 
 ### 2. Lab of the same public version (container or local native sandbox)
 
@@ -104,6 +126,9 @@ A patched miss supports remediation; novelty needs a separate prior-art/advisory
 | Scenario | Evidence compared | Expected classification |
 |---|---|---|
 | Scanner lists no advisory for the version | scanner/database state | no match found, not “no CVE exists” |
+| Live route reachable + version differential confirmed, sink not triggered | reachability + differential + control | confirmed-reachable (exploitation not performed) |
+| Version banner only, vulnerable route never probed | banner alone | version-only candidate |
+| Vulnerable route absent/closed on the live host | route 404 / feature disabled | exploit-path-unreachable |
 | Lab uses a different configuration from inventory | digests and feature flags | applicability unresolved |
 | Same trigger works only in the vulnerable build | vulnerable/fixed traces | patch differential supported |
 | Fixed build fails every request, including benign input | functional positive control | broken control, not proof of fix |
@@ -118,4 +143,4 @@ Do not claim vendor confirmation, CVE assignment or public disclosure that has n
 
 ## Done
 
-Evidence holds inventory, lab identity, white-box hits, one successful lab payload, original-value control, patched-lab miss. No finding from an advisory alone.
+A full `exploited` finding holds inventory, lab identity, white-box hits, one successful lab payload, original-value control, patched-lab miss. Without a lab, a `confirmed-reachable` finding holds inventory plus the step 1b reachability + version differential + benign control (exploitation not performed, stated in the finding). A bare version banner stays a `version-only candidate`; a closed route is `exploit-path-unreachable`. No finding from an advisory alone.
