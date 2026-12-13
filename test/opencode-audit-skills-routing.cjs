@@ -363,6 +363,53 @@ module.exports = async ({ assert, jiti }) => {
     assert.ok(routingTable().length <= 2500);
     assert.match(routingTable(), /a 200 is not a finding\.$/);
 
+    // Web-vuln routing gaps closed (see fix/router-web-vuln-triggers). Each
+    // query must reach the right method by its natural-language phrasing, not
+    // only by the canonical token.
+    const topRoute = (q) => routeFor(q, 1).ids[0] ?? "(none)";
+    for (const [query, expected] of [
+      // CSRF: previously no route at all.
+      ["csrf", "csrf"],
+      ["cross-site request forgery", "csrf"],
+      ["login csrf", "csrf"],
+      ["xsrf protection missing", "csrf"],
+      // web-deep natural-language phrasings (token already worked).
+      ["local file inclusion", "web-deep"],
+      ["server-side request forgery", "web-deep"],
+      ["server-side template injection", "web-deep"],
+      ["xml external entity injection", "web-deep"],
+      ["remote code execution", "web-deep"],
+      ["open-redirect", "web-deep"],
+      // SSTI must not be shadowed by the osint "email" trigger.
+      ["template injection in the email preview", "web-deep"],
+      // secret-scan/source reached instead of generic api.
+      ["leaked API keys in git history", "source"],
+      ["revue de sécurité du code", "source"],
+      // plural subdomain forms (FR and EN) must reach recon.
+      ["énumère les sous-domaines", "recon"],
+      ["enumerate the subdomains", "recon"],
+    ]) {
+      assert.equal(
+        topRoute(query),
+        expected,
+        `"${query}" routes to ${expected}`,
+      );
+    }
+    // Canonical tokens still route unchanged (no regression from new triggers).
+    for (const [query, expected] of [
+      ["ssrf", "web-deep"],
+      ["xxe", "web-deep"],
+      ["ssti", "web-deep"],
+      ["race condition", "web-deep"],
+      ["certificate", "recon"],
+      ["firmware", "binary"],
+      ["samesite cookie flags", "headers"],
+    ]) {
+      assert.equal(topRoute(query), expected, `"${query}" still routes to ${expected}`);
+    }
+    // The new CSRF route is enforced: a finding needs the method loaded.
+    assert.deepEqual(routeFor("csrf", 1).required, ["harness-csrf"]);
+
     // -----------------------------------------------------------------------
     // 3. src/lessons.ts
     // -----------------------------------------------------------------------
